@@ -446,7 +446,7 @@ ai:
 
   model: "deepseek/deepseek-v4-flash"
 
-  api_key: ""                       # API Key（建议使用环境变量 AI_API_KEY）
+  api_key: ""                    # 仅通过 AI_API_KEY 环境变量注入，禁止提交真实密钥
   
   api_base: ""                      # 自定义 API 地址（可选，绝大多数情况留空即可）
                                     #
