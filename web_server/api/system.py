@@ -19,8 +19,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
-from ..cache import cached_call, ttl_for
 from ..auth import require_api_key
+from ..cache import cached_call, ttl_for
 from ..envelope import ok, unwrap_tool_result
 from ..errors import ApiError
 from ..settings import WebSettings

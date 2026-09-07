@@ -14,12 +14,6 @@ const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.v
 
 const { t } = useI18n()
 
-function daysAgo(n) {
-  const d = new Date()
-  d.setDate(d.getDate() - n)
-  return d.toISOString().slice(0, 10)
-}
-
 function weekRange(offsetWeeks = 0) {
   const now = new Date()
   const day = now.getDay() || 7

@@ -11,10 +11,10 @@ import re
 import sqlite3
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_sentiment_results (
@@ -90,14 +90,22 @@ class WebDatabase:
                 conn.executescript(_SCHEMA)
             self._initialized = True
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self):
         self.directory.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.path), timeout=30)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA busy_timeout=30000")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     # ---- lifecycle and migrations ----
 

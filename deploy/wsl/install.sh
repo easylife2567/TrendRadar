@@ -125,9 +125,12 @@ chmod 0644 "$POLKIT_RULE"
 
 say "Starting loopback-only services"
 systemctl daemon-reload
-systemctl enable --now trendradar-web.service trendradar-scheduler.timer
+systemctl enable trendradar-web.service trendradar-scheduler.timer
+systemctl restart trendradar-web.service
+systemctl restart trendradar-scheduler.timer
 if [[ "$WITH_MCP" -eq 1 ]]; then
-    systemctl enable --now trendradar-mcp.service
+    systemctl enable trendradar-mcp.service
+    systemctl restart trendradar-mcp.service
 else
     systemctl disable --now trendradar-mcp.service 2>/dev/null || true
 fi

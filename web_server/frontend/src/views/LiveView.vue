@@ -27,7 +27,7 @@ async function fetchData() {
   items.value = data || []
 }
 
-const { stale, refresh } = usePolling(fetchData, 60000)
+const { stale } = usePolling(fetchData, 60000)
 
 onMounted(async () => {
   try {

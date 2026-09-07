@@ -7,7 +7,6 @@
 数据流程：下载当天 SQLite → 合并新数据 → 上传回远程
 """
 
-import pytz
 import re
 import shutil
 import sys
@@ -691,7 +690,7 @@ class RemoteStorageBackend(SQLiteStorageMixin, StorageBackend):
             return 0
 
         deleted_count = 0
-        cutoff_date = self._get_configured_time() - timedelta(days=retention_days)
+        cutoff_date = self._get_configured_time().date() - timedelta(days=retention_days)
 
         try:
             # 列出远程存储中 news/ 前缀下的所有对象
@@ -719,8 +718,7 @@ class RemoteStorageBackend(SQLiteStorageMixin, StorageBackend):
                                 int(date_match.group(1)),
                                 int(date_match.group(2)),
                                 int(date_match.group(3)),
-                                tzinfo=pytz.timezone(self.timezone)
-                            )
+                            ).date()
                             date_str = f"{date_match.group(1)}-{date_match.group(2)}-{date_match.group(3)}"
                     except Exception:
                         continue

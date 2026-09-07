@@ -203,7 +203,7 @@ const scheduleText = computed(() => {
       </div>
       <p class="micro-label">{{ t('system.actionsHint') }}</p>
       <div class="job-list" aria-live="polite">
-        <p v-for="kind in ['crawl', 'pipeline']" :key="kind" v-show="operationJobs[kind]" class="job-state">
+        <p v-for="kind in ['crawl', 'pipeline']" v-show="operationJobs[kind]" :key="kind" class="job-state">
           <strong>{{ kind === 'crawl' ? t('system.crawlBtn') : t('system.pipelineBtn') }}</strong>
           · {{ operationJobs[kind]?.status }}
           <span v-if="operationJobs[kind]?.error">· {{ operationJobs[kind].error.message }}</span>

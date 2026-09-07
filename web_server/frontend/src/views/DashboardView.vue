@@ -61,7 +61,7 @@ async function keywordSeriesJob() {
   }
 }
 
-const { stale, refresh } = usePolling(fetchOne, 60000)
+const { stale } = usePolling(fetchOne, 60000)
 
 onMounted(async () => {
   await fetchOne()

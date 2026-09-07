@@ -21,4 +21,15 @@ export default defineConfig({
       '/api': apiProxyTarget,
     },
   },
+  test: {
+    environment: 'happy-dom',
+    setupFiles: ['./tests/setup.js'],
+    exclude: ['tests/e2e/**', 'node_modules/**'],
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'json-summary'],
+      include: ['src/api/client.js', 'src/components/NewsItem.vue'],
+      thresholds: { lines: 70, functions: 70, statements: 70 },
+    },
+  },
 })

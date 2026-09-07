@@ -215,7 +215,9 @@ const sampleTitles = computed(() => {
             <span v-else>{{ item.title }}</span>
             <small v-if="item.date" class="mono-num">{{ item.date }}</small>
           </li>
-          <li v-if="!relatedNews.length" v-for="s in sampleTitles" :key="s">{{ s }}</li>
+          <template v-if="!relatedNews.length">
+            <li v-for="s in sampleTitles" :key="s">{{ s }}</li>
+          </template>
         </ul>
       </div>
     </template>

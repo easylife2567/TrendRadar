@@ -69,8 +69,8 @@ class AiRunner:
             if self._client is not None:
                 return self._client
             try:
-                from trendradar.core.loader import _load_ai_config
                 from mcp_server.services.parser_service import ParserService
+                from trendradar.core.loader import _load_ai_config
 
                 yaml_cfg = ParserService(str(self._project_root)).parse_yaml_config() or {}
             except Exception:
@@ -163,18 +163,23 @@ class AiRunner:
             if text.startswith("json"):
                 text = text[4:]
             text = text.strip()
+        parsed = None
         try:
             import json
 
-            return json.loads(text)
+            parsed = json.loads(text)
         except ValueError:
             pass
-        try:
-            import json_repair
+        if parsed is None:
+            try:
+                import json_repair
 
-            return json_repair.loads(text)
-        except Exception as e:
-            raise ApiError(502, "AI_EXECUTION_FAILED", f"AI 输出无法解析为 JSON：{type(e).__name__}") from e
+                parsed = json_repair.loads(text)
+            except Exception as e:
+                raise ApiError(502, "AI_EXECUTION_FAILED", f"AI 输出无法解析为 JSON：{type(e).__name__}") from e
+        if not isinstance(parsed, dict):
+            raise ApiError(502, "AI_EXECUTION_FAILED", "AI 输出不是 JSON 对象")
+        return parsed
 
     # ---------- 状态（系统页展示用） ----------
 

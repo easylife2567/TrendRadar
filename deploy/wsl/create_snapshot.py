@@ -9,10 +9,10 @@ import json
 import shutil
 import sqlite3
 import urllib.parse
+from contextlib import closing
 from pathlib import Path
 
 import yaml
-
 
 SENSITIVE = ("key", "secret", "password", "token", "webhook")
 
@@ -31,12 +31,13 @@ def scrub(value):
 def backup_database(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     uri = "file:" + urllib.parse.quote(str(source.resolve())) + "?mode=ro"
-    with sqlite3.connect(uri, uri=True, timeout=30) as src:
-        with sqlite3.connect(target) as dst:
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as src:
+        with closing(sqlite3.connect(target)) as dst:
             src.backup(dst)
             result = dst.execute("PRAGMA integrity_check").fetchone()
             if not result or result[0] != "ok":
                 raise RuntimeError(f"integrity_check failed for {source.name}")
+            dst.commit()
 
 
 def sha256(path: Path) -> str:

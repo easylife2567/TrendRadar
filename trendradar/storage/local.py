@@ -5,21 +5,20 @@
 使用 SQLite 作为主存储，支持可选的 TXT 快照和 HTML 报告
 """
 
-import sqlite3
-import shutil
-import pytz
 import re
-from datetime import datetime, timedelta
+import shutil
+import sqlite3
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from trendradar.storage.base import StorageBackend, NewsData, RSSItem, RSSData
+from trendradar.storage.base import NewsData, RSSData, RSSItem, StorageBackend
 from trendradar.storage.sqlite_mixin import SQLiteStorageMixin
 from trendradar.utils.time import (
     DEFAULT_TIMEZONE,
-    get_configured_time,
     format_date_folder,
     format_time_filename,
+    get_configured_time,
 )
 
 
@@ -412,9 +411,12 @@ class LocalStorageBackend(SQLiteStorageMixin, StorageBackend):
             return 0
 
         deleted_count = 0
-        cutoff_date = self._get_configured_time() - timedelta(days=retention_days)
+        # Compare calendar dates in the configured timezone. Comparing a midnight
+        # file timestamp with "now - N days" would delete the cutoff day's data
+        # part-way through that day instead of retaining complete natural days.
+        cutoff_date = self._get_configured_time().date() - timedelta(days=retention_days)
 
-        def parse_date_from_name(name: str) -> Optional[datetime]:
+        def parse_date_from_name(name: str) -> Optional[date]:
             """从文件名或目录名解析日期 (ISO 格式: YYYY-MM-DD)"""
             # 移除 .db 后缀
             name = name.replace('.db', '')
@@ -425,8 +427,7 @@ class LocalStorageBackend(SQLiteStorageMixin, StorageBackend):
                         int(date_match.group(1)),
                         int(date_match.group(2)),
                         int(date_match.group(3)),
-                        tzinfo=pytz.timezone(self.timezone)
-                    )
+                    ).date()
             except Exception:
                 pass
             return None

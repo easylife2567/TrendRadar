@@ -5,7 +5,7 @@
 #   实机模式：bash smoke_api.sh [BASE_URL]           # 默认 http://127.0.0.1:8080
 #             （要求当天已跑过管线；经域名验证直接传 https://域名）
 #   夹具模式：bash smoke_api.sh --fixture            # 本地自测：样例库映射为今天，
-#             TRENDRADAR_DATA_ROOT 隔离 + 临时 uvicorn，不污染真实 output/
+#             TRENDRADAR_OUTPUT_ROOT 隔离 + 临时 uvicorn，不污染真实 output/
 #
 # 断言：信封字段 / cached 标志 / 401 / 404 / 路径穿越 / prod 关 docs /
 #       JSON 404 / 限流 429（放最后，避免污染令牌桶）/ output 文件集不变
@@ -68,23 +68,25 @@ fi
 # 夹具模式准备
 # ════════════════════════════════════════════
 if [[ "$MODE" == "fixture" ]]; then
-    say "── 夹具模式：样例库 → TRENDRADAR_DATA_ROOT(<today>.db) ──"
+    say "── 夹具模式：隔离 TRENDRADAR_OUTPUT_ROOT(<today>.db) ──"
     cd "$REPO_ROOT"
-
-    LATEST_DB="$(ls output/news/*.db 2>/dev/null | sort | tail -1)"
-    [[ -n "$LATEST_DB" ]] || { echo "output/news 无样例库，无法跑夹具模式"; exit 1; }
 
     FIXTURE_DIR="$(mktemp -d)"
     mkdir -p "$FIXTURE_DIR/output/news"
-    cp "$LATEST_DB" "$FIXTURE_DIR/output/news/${TODAY}.db"
-    BEFORE_SNAPSHOT="$(ls output/news | sort | md5)"
+    LATEST_DB="$(ls output/news/*.db 2>/dev/null | sort | tail -1)"
+    if [[ -n "$LATEST_DB" ]]; then
+        cp "$LATEST_DB" "$FIXTURE_DIR/output/news/${TODAY}.db"
+    else
+        .venv/bin/python tests/fixtures/create_news_db.py "$FIXTURE_DIR/output/news/${TODAY}.db"
+    fi
+    BEFORE_SNAPSHOT="$(find output/news -maxdepth 1 -type f 2>/dev/null | sort | cksum)"
 
     PORT=8899
     if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
         echo "端口 $PORT 已被占用（疑似上次运行的残留 web_server），请先清理：lsof -ti :$PORT | xargs kill"; exit 1
     fi
     # 注入已知 key：POST 401 断言需要服务端已配置 key（未配置时写端点是 503 fail-closed 而非 401）
-    TRENDRADAR_DATA_ROOT="$FIXTURE_DIR" TRENDRADAR_API_KEY="smoke-fixture-key" \
+    TRENDRADAR_OUTPUT_ROOT="$FIXTURE_DIR/output" TRENDRADAR_API_KEY="smoke-fixture-key" \
         .venv/bin/python -m web_server --host 127.0.0.1 --port $PORT >/tmp/smoke_web.log 2>&1 &
     WEB_PID=$!
     BASE_URL="http://127.0.0.1:$PORT"
@@ -163,7 +165,7 @@ if [[ "$LAST" == "429" ]]; then ok "限流 429 生效"; else bad "限流 429（�
 # 11. 夹具模式收尾：主仓库 output/news 文件集不变
 if [[ "$MODE" == "fixture" ]]; then
     kill "$WEB_PID" 2>/dev/null; wait "$WEB_PID" 2>/dev/null
-    AFTER_SNAPSHOT="$(ls output/news | sort | md5)"
+    AFTER_SNAPSHOT="$(find output/news -maxdepth 1 -type f 2>/dev/null | sort | cksum)"
     if [[ "$BEFORE_SNAPSHOT" == "$AFTER_SNAPSHOT" ]]; then
         ok "output/news 文件集不变（只读连接未误建库）"
     else

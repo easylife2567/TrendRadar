@@ -23,6 +23,8 @@ import json
 import os
 from pathlib import Path
 
+from fastapi import Request
+
 _ENV_FILE_SERVER = Path("/etc/trendradar/web.env")
 _KEY_ENV_NAME = "TRENDRADAR_API_KEY"
 
@@ -114,7 +116,7 @@ class AuthMiddleware:
 
 # ==================== FastAPI 依赖（双保险） ====================
 
-async def require_api_key(request) -> None:
+async def require_api_key(request: Request) -> None:
     """
     🔑 端点路由级依赖（与 AuthMiddleware 双保险：即使中间件被误摘，端点仍有门槛）。
     中间件已放行的请求此处必然通过——重复校验是恒定时间比较，成本可忽略。

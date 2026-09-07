@@ -20,12 +20,20 @@ def _record_result(results: List[Tuple[str, str, str]], status: str, item: str, 
     print(f"{icon} {item}: {detail}")
 
 
+def _resolve_output_root(config: Optional[Dict] = None) -> Path:
+    exact = os.environ.get("TRENDRADAR_OUTPUT_ROOT", "").strip()
+    if exact:
+        return Path(exact)
+    return Path((config or {}).get("STORAGE", {}).get("LOCAL", {}).get("DATA_DIR", "output"))
+
+
 def _save_report(
     results: List[Tuple[str, str, str]],
     pass_count: int,
     warn_count: int,
     fail_count: int,
     config_path: Optional[str],
+    config: Optional[Dict] = None,
 ) -> None:
     report = {
         "version": __version__,
@@ -44,7 +52,7 @@ def _save_report(
     }
 
     try:
-        output_dir = Path(os.environ.get("TRENDRADAR_OUTPUT_ROOT", "output")) / "meta"
+        output_dir = _resolve_output_root(config) / "meta"
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / "doctor_report.json"
         output_path.write_text(
@@ -111,7 +119,7 @@ def run_doctor(config_path: Optional[str] = None) -> bool:
     warn_count = sum(1 for status, _, _ in results if status == "warn")
     fail_count = sum(1 for status, _, _ in results if status == "fail")
 
-    _save_report(results, pass_count, warn_count, fail_count, config_path)
+    _save_report(results, pass_count, warn_count, fail_count, config_path, config)
 
     print("-" * 60)
     print(f"体检结果: ✅ {pass_count} 项通过  ⚠️ {warn_count} 项警告  ❌ {fail_count} 项失败")
@@ -188,7 +196,7 @@ def _check_with_config(results: List[Tuple[str, str, str]], config: Dict) -> Non
 
     # 8) 输出目录可写检查
     try:
-        output_dir = Path(os.environ.get("TRENDRADAR_OUTPUT_ROOT", "output"))
+        output_dir = _resolve_output_root(config)
         output_dir.mkdir(parents=True, exist_ok=True)
         probe_file = output_dir / ".doctor_write_probe"
         probe_file.write_text("ok", encoding="utf-8")

@@ -24,8 +24,8 @@ from .cache import start_cache_cleanup, stop_cache_cleanup
 from .errors import ApiError, register_error_handlers
 from .logging_mw import AccessLogMiddleware
 from .ratelimit import ANALYTICS_PER_MIN, DEFAULT_PER_MIN, RateLimitMiddleware
-from .settings import WebSettings, load_web_settings
 from .security import SecurityHeadersMiddleware
+from .settings import WebSettings, load_web_settings
 
 _PLACEHOLDER_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -115,7 +115,6 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def spa(full_path: str):
-            from fastapi.responses import FileResponse
 
             if full_path.startswith(("api/", "docs", "redoc", "openapi.json")):
                 raise ApiError(404, "NOT_FOUND", "Not Found")

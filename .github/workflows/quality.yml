@@ -1,0 +1,93 @@
+name: Track A Quality Gate
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out complete history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # 1. 密钥扫描必须最先失败，避免带密钥的树进入后续构建日志或产物。
+      - name: Scan tracked tree for secrets
+        run: python scripts/scan_secrets.py
+
+      - name: Scan Git history for secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install locked Python environment
+        run: uv sync --locked
+
+      # 2. 旧核心目前有既存样式债务；全仓先拦截致命错误，新 Track A 代码执行完整规则。
+      - name: Python lint
+        run: |
+          uv run ruff check --select E9,F63,F7,F82 trendradar mcp_server web_server tests deploy/wsl/create_snapshot.py
+          uv run ruff check web_server tests deploy/wsl/create_snapshot.py
+
+      - name: Python tests and coverage
+        run: uv run pytest --cov=web_server --cov-report=term-missing --cov-fail-under=70
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web_server/frontend/package-lock.json
+
+      - name: Install locked frontend dependencies
+        working-directory: web_server/frontend
+        run: npm ci
+
+      # 3. 前端 lint、单测和构建按固定顺序执行。
+      - name: Frontend lint
+        working-directory: web_server/frontend
+        run: npm run lint
+
+      - name: Frontend unit tests
+        working-directory: web_server/frontend
+        run: npm run test
+
+      - name: Build frontend
+        working-directory: web_server/frontend
+        run: npm run build
+
+      # 4. 部署使用入库的静态产物；源码构建后不得产生差异。
+      - name: Verify committed static bundle
+        run: git diff --exit-code -- web_server/static
+
+      # 5. 使用隔离的当日数据库覆盖 24 个 API/安全冒烟断言。
+      - name: Fixture API smoke (24/24)
+        run: bash deploy/wsl/smoke_api.sh --fixture
+
+      # 6. 最后验证桌面与移动视口的真实浏览器交互。
+      - name: Install Playwright Chromium
+        working-directory: web_server/frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright desktop and mobile
+        working-directory: web_server/frontend
+        run: npm run test:e2e
