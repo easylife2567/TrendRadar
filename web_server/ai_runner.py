@@ -134,7 +134,9 @@ class AiRunner:
             raise
         except Exception as e:
             # 透传原因摘要（异常类型 + 首行），绝不透出 api_key
-            reason = f"{type(e).__name__}: {str(e)[:200]}" if str(e) else type(e).__name__
+            from .web_db import redact_error
+
+            reason = f"{type(e).__name__}: {redact_error(e, 200)}" if str(e) else type(e).__name__
             raise ApiError(502, "AI_EXECUTION_FAILED", f"AI 调用失败：{reason}") from e
 
     def run_json(

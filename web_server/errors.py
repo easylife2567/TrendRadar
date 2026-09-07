@@ -61,7 +61,9 @@ def api_error_from_tool_error(err: dict) -> ApiError:
     detail = {"tool_code": raw_code}
     if err.get("suggestion"):
         detail["suggestion"] = err["suggestion"]
-    return ApiError(status, code, str(err.get("message") or "未知错误"), detail=detail)
+    from .web_db import redact_error
+
+    return ApiError(status, code, redact_error(err.get("message") or "未知错误"), detail=detail)
 
 
 def _error_body(code: str, message: str, detail: Any = None) -> dict:
@@ -100,5 +102,5 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_unexpected(request: Request, exc: Exception):
-        logger.exception("未处理异常: %s %s", request.method, request.url.path)
+        logger.exception("未处理异常: %s %s (%s)", request.method, request.url.path, type(exc).__name__)
         return JSONResponse(status_code=500, content=_error_body("INTERNAL_ERROR", "服务器内部错误"))

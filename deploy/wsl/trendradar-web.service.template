@@ -20,9 +20,9 @@ EnvironmentFile=/etc/trendradar/web.env
 # 加固（design/06 §3）
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=@PROJECT_ROOT@/output
+ReadWritePaths=@OUTPUT_ROOT@/web
 PrivateTmp=true
-ProtectHome=true
+ProtectHome=read-only
 
 [Install]
 WantedBy=multi-user.target

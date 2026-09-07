@@ -12,7 +12,7 @@ const props = defineProps({
   item: { type: Object, required: true }, // {id,title,platform,platform_name,rank,avg_rank,count,url?}
   highlight: { type: String, default: '' }, // 关键词高亮（关注词命中）
 })
-defineEmits(['open'])
+const emit = defineEmits(['open'])
 
 const { t } = useI18n()
 
@@ -24,6 +24,11 @@ const grade = computed(() => {
 })
 
 const isNew = computed(() => props.item.count === 1)
+
+function openItem() {
+  emit('open', props.item)
+  if (props.item.url) window.open(props.item.url, '_blank', 'noopener,noreferrer')
+}
 
 // 标题关键词高亮：分段渲染，命中段加 <mark>
 const titleParts = computed(() => {
@@ -48,7 +53,7 @@ const titleParts = computed(() => {
 </script>
 
 <template>
-  <div class="news-item" @click="$emit('open', item)">
+  <div class="news-item" :role="item.url ? 'link' : undefined" :tabindex="item.url ? 0 : undefined" @click="openItem" @keydown.enter="openItem" @keydown.space.prevent="openItem">
     <span class="rank-num mono-num" :class="grade">{{ item.rank }}</span>
     <div class="body">
       <div class="title-line">
@@ -62,6 +67,8 @@ const titleParts = computed(() => {
       </div>
       <div class="meta">
         <span class="platform">{{ item.platform_name || item.platform }}</span>
+        <span v-if="item.date" class="mono-num">{{ item.date }}</span>
+        <span v-else-if="item.timestamp" class="mono-num">{{ String(item.timestamp).slice(0, 10) }}</span>
         <span v-if="item.count" class="count mono-num">{{ item.count }}{{ t('live.countSuffix') }}</span>
         <span v-if="item.avg_rank" class="mono-num">avg {{ item.avg_rank }}</span>
       </div>

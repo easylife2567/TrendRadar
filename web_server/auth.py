@@ -3,7 +3,7 @@
 
 规则：
 - 仅作用于 /api/* 路径
-- 任何 POST 一律要求 X-API-Key（fail-closed：P1 的 crawl/pipeline 与 P3 的 sentiment/run、
+- 任何状态变更方法（POST/PUT/PATCH/DELETE）一律要求 X-API-Key（fail-closed：
   未来工作台写端点自动覆盖；本机模式亦不豁免——防浏览器内恶意页面借 localhost 发写请求）
 - GET 等读方法仅当 require_read_key 开启时要求（默认公开只读，可一键收紧）
 - 恒定时间比较（hmac.compare_digest），防时序侧信道
@@ -78,7 +78,7 @@ class AuthMiddleware:
             return
 
         method = scope.get("method", "GET").upper()
-        needs_key = method == "POST" or self.require_read_key
+        needs_key = method not in {"GET", "HEAD", "OPTIONS"} or self.require_read_key
 
         if needs_key:
             expected = self._resolve_key()

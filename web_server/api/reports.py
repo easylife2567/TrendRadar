@@ -20,12 +20,12 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from ..envelope import ok
 from ..errors import ApiError
 from ..settings import WebSettings
-from .deps import get_settings
+from .deps import apply_offset, get_settings
 
 router = APIRouter(tags=["reports"])
 
@@ -96,7 +96,11 @@ def _under(path: Path, root: Path) -> bool:
 
 
 @router.get("/reports", summary="已生成的报告列表（日期、文件、大小）")
-def list_reports(settings: WebSettings = Depends(get_settings)):
+def list_reports(
+    offset: int = 0,
+    limit: int = 100,
+    settings: WebSettings = Depends(get_settings),
+):
     html_dir = _resolve_report_dir(settings)
     if not html_dir.is_dir():
         # 目录不存在 → 200 空数组（差异#3：本地无 output/html）
@@ -122,7 +126,7 @@ def list_reports(settings: WebSettings = Depends(get_settings)):
     dated = [r for r in reports if r["date"] != _LATEST_ALIAS]
     dated.sort(key=lambda r: r["date"], reverse=True)
     latest = [r for r in reports if r["date"] == _LATEST_ALIAS]
-    return ok(latest + dated)
+    return ok(apply_offset(latest + dated, max(0, offset), min(max(1, limit), 500)))
 
 
 @router.get("/reports/{date}/html", summary="当日 HTML 报告原文（iframe 嵌入用）")
@@ -133,3 +137,13 @@ def get_report_html(date: str, settings: WebSettings = Depends(get_settings)):
     except OSError as e:
         raise ApiError(404, "NOT_FOUND", "报告文件不可读") from e
     return HTMLResponse(content=content)
+
+
+@router.get("/reports/{date}/download", summary="下载当日报告")
+def download_report(date: str, settings: WebSettings = Depends(get_settings)):
+    target = _safe_report_file(settings, date, None)
+    return FileResponse(
+        path=target,
+        media_type="text/html; charset=utf-8",
+        filename=f"trendradar-{date}.html",
+    )

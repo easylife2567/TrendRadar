@@ -16,7 +16,7 @@ from ..envelope import ok, unwrap_tool_result
 from ..errors import ApiError
 from ..settings import WebSettings
 from ..tools_registry import get_read_tools
-from .deps import get_settings, resolve_range
+from .deps import get_settings, resolve_range, validate_date_string
 from .news import _parse_platforms
 
 router = APIRouter(tags=["analytics"])
@@ -53,7 +53,7 @@ def topic_trend(
     if analysis_type not in ("trend", "lifecycle", "viral", "predict"):
         raise ApiError(400, "BAD_REQUEST", "analysis_type 仅支持 trend|lifecycle|viral|predict")
     date_range = resolve_range(range, start, end)
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -87,7 +87,7 @@ def insights(
     if insight_type not in _INSIGHT_TYPES:
         raise ApiError(400, "BAD_REQUEST", f"insight_type 仅支持 {'|'.join(_INSIGHT_TYPES)}")
     date_range = resolve_range(range, start, end)
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -113,7 +113,7 @@ def viral(
     time_window: int = Query(24, ge=1, le=168, description="检测时间窗口（小时）"),
     settings: WebSettings = Depends(get_settings),
 ):
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -133,7 +133,7 @@ def predict(
     confidence_threshold: float = Query(0.7, ge=0.0, le=1.0),
     settings: WebSettings = Depends(get_settings),
 ):
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -151,8 +151,12 @@ def predict(
 
 @router.get("/analytics/compare-periods", summary="时期对比（环比/话题变化/平台活跃度）")
 def compare_periods(
-    period_a: str = Query(..., description='预设（today/last_week）或单日 "YYYY-MM-DD"'),
-    period_b: str = Query(..., description="同 period_a"),
+    period_a: str | None = Query(None, description='兼容：预设或单日 "YYYY-MM-DD"'),
+    period_b: str | None = Query(None, description="兼容：同 period_a"),
+    period_a_start: str | None = Query(None),
+    period_a_end: str | None = Query(None),
+    period_b_start: str | None = Query(None),
+    period_b_end: str | None = Query(None),
     topic: str | None = Query(None, max_length=100),
     compare_type: str = Query("overview"),
     platforms: str | None = Query(None, description="逗号分隔平台 ID"),
@@ -161,19 +165,30 @@ def compare_periods(
 ):
     if compare_type not in _COMPARE_TYPES:
         raise ApiError(400, "BAD_REQUEST", f"compare_type 仅支持 {'|'.join(_COMPARE_TYPES)}")
+    def period_value(single, start, end, name):
+        if start or end:
+            if not (start and end):
+                raise ApiError(400, "BAD_REQUEST", f"{name}_start 与 {name}_end 必须同时提供")
+            return {"start": validate_date_string(start, f"{name}_start"), "end": validate_date_string(end, f"{name}_end")}
+        if not single:
+            raise ApiError(400, "BAD_REQUEST", f"缺少 {name} 日期范围")
+        return _normalize_period(single)
+
+    value_a = period_value(period_a, period_a_start, period_a_end, "period_a")
+    value_b = period_value(period_b, period_b_start, period_b_end, "period_b")
     platform_list = _parse_platforms(platforms)
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
             tools["analytics"].compare_periods(
-                period1=_normalize_period(period_a), period2=_normalize_period(period_b),
+                period1=value_a, period2=value_b,
                 topic=topic, compare_type=compare_type, platforms=platform_list, top_n=top_n,
             )
         )
 
     params = {
-        "period_a": period_a, "period_b": period_b, "topic": topic,
+        "period_a": value_a, "period_b": value_b, "topic": topic,
         "compare_type": compare_type, "platforms": platform_list, "top_n": top_n,
     }
     data, cached = cached_call(
@@ -191,7 +206,7 @@ def compare_platforms(
     settings: WebSettings = Depends(get_settings),
 ):
     date_range = resolve_range(range, start, end)
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -218,7 +233,7 @@ def aggregate(
 ):
     date_range = resolve_range(range, start, end)
     platform_list = _parse_platforms(platforms)
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(
@@ -257,7 +272,7 @@ def keyword_series(
     target_date = date or None
     if target_date is not None and not _DATE_ONLY_RE.match(target_date):
         raise ApiError(400, "BAD_REQUEST", "date 须为 YYYY-MM-DD")
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(

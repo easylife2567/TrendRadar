@@ -365,6 +365,11 @@ def _load_storage_config(config_data: Dict) -> Dict:
     local_retention_env = _get_env_int_or_none("LOCAL_RETENTION_DAYS")
     remote_retention_env = _get_env_int_or_none("REMOTE_RETENTION_DAYS")
     pull_days_env = _get_env_int_or_none("PULL_DAYS")
+    output_root_env = _get_env_str("TRENDRADAR_OUTPUT_ROOT")
+    legacy_data_root = _get_env_str("TRENDRADAR_DATA_ROOT")
+    if not output_root_env and legacy_data_root:
+        print("Warning: TRENDRADAR_DATA_ROOT 已弃用，请改用精确指向 output 的 TRENDRADAR_OUTPUT_ROOT")
+        output_root_env = str(Path(legacy_data_root) / "output")
 
     return {
         "BACKEND": _get_env_str("STORAGE_BACKEND") or storage.get("backend", "auto"),
@@ -374,7 +379,7 @@ def _load_storage_config(config_data: Dict) -> Dict:
             "HTML": html_enabled_env if html_enabled_env is not None else formats.get("html", True),
         },
         "LOCAL": {
-            "DATA_DIR": local.get("data_dir", "output"),
+            "DATA_DIR": output_root_env or local.get("data_dir", "output"),
             "RETENTION_DAYS": local_retention_env if local_retention_env is not None else local.get("retention_days", 0),
         },
         "REMOTE": {

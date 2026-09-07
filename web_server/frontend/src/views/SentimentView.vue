@@ -6,7 +6,7 @@
  * AI 失败显式报错（502/429 由 client toast 常驻），不冒充缓存
  */
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
-import { api } from '../api/client'
+import { api, toast } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import { useDateRange } from '../composables/useDateRange'
 import { fmtRelTime } from '../utils/time'
@@ -33,13 +33,34 @@ async function run() {
     const body = { limit: limit.value }
     if (topic.value.trim()) body.topic = topic.value.trim()
     body.range = range.value
-    result.value = await api.post('/api/analytics/sentiment/run', body, { timeout: 180000 })
+    const response = await api.post('/api/analytics/sentiment/run', body, { timeout: 30000 })
+    if (response?.task_id) {
+      result.value = await waitForTask(response.task_id)
+    } else {
+      result.value = response
+    }
     loadHistory()
   } catch {
     /* 502/429 显式报错已 toast 常驻 */
   } finally {
     running.value = false
   }
+}
+
+async function waitForTask(taskId) {
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    const job = await api.get(`/api/analytics/sentiment/tasks/${taskId}`, { silent: true })
+    if (job.status === 'succeeded') return job.result
+    if (job.status === 'failed') {
+      const message = job.error?.message || t('common.error')
+      toast(message, { type: 'error', sticky: true })
+      throw new Error(message)
+    }
+  }
+  const message = t('sentiment.taskTimeout')
+  toast(message, { type: 'error', sticky: true })
+  throw new Error(message)
 }
 
 async function loadHistory() {

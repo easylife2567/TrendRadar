@@ -11,17 +11,21 @@ health/sources 走 DataQueryTools.get_source_health（当日无库 → 404 DATE_
 
 from __future__ import annotations
 
-import threading
+import json
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from ..cache import cached_call, ttl_for
+from ..auth import require_api_key
 from ..envelope import ok, unwrap_tool_result
 from ..errors import ApiError
 from ..settings import WebSettings
 from ..tools_registry import get_action_tools, get_read_tools
-from .deps import get_pipeline_runner, get_settings, validate_date_string
+from .deps import get_pipeline_runner, get_settings, get_web_db, validate_date_string
 
 router = APIRouter(tags=["system"])
 
@@ -34,7 +38,9 @@ _STATUS_WHITELIST = ("cache", "health")
 def get_system_status(settings: WebSettings = Depends(get_settings)):
     from mcp_server.tools.system import SystemManagementTools
 
-    result = SystemManagementTools(str(settings.project_root)).get_system_status()
+    result = SystemManagementTools(
+        str(settings.project_root), output_root=str(settings.output_root)
+    ).get_system_status()
     payload = unwrap_tool_result(result)
 
     projected = {key: payload.get(key) for key in _STATUS_WHITELIST if key in payload}
@@ -42,7 +48,50 @@ def get_system_status(settings: WebSettings = Depends(get_settings)):
         projected["storage"] = payload["data"]
     if isinstance(payload.get("system"), dict):
         projected["version"] = payload["system"].get("version")
+    from ..web_db import WebDatabase
+
+    db = WebDatabase(settings.output_root)
+    projected["scheduler"] = {
+        "unit_state": _unit_state("trendradar-scheduler.service"),
+        "latest_job": db.latest_job("pipeline"),
+    }
+    projected["crawl"] = {"latest_job": db.latest_job("crawl")}
+    latest = (projected.get("storage") or {}).get("latest_record")
+    projected["freshness"] = _freshness(latest)
+    projected["backup"] = _backup_status(settings.output_root)
     return ok(projected)
+
+
+def _unit_state(unit: str) -> str:
+    if not Path("/run/systemd/system").exists():
+        return "unavailable"
+    try:
+        result = subprocess.run(
+            ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3, check=False
+        )
+        return (result.stdout or "unknown").strip()[:32]
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _freshness(latest: str | None) -> dict:
+    if not latest:
+        return {"latest_date": None, "age_days": None, "state": "empty"}
+    try:
+        then = datetime.fromisoformat(latest).date()
+        age = (datetime.now(timezone.utc).date() - then).days
+        return {"latest_date": latest, "age_days": age, "state": "fresh" if age <= 1 else "stale"}
+    except ValueError:
+        return {"latest_date": latest, "age_days": None, "state": "unknown"}
+
+
+def _backup_status(output_root: Path) -> dict:
+    path = output_root / "web" / "backup-status.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return {key: value.get(key) for key in ("status", "completed_at", "snapshot_id", "error")}
+    except (OSError, ValueError, TypeError):
+        return {"status": "unknown", "completed_at": None}
 
 
 @router.get("/system/dates", summary="可用的数据日期列表")
@@ -50,7 +99,7 @@ def get_available_dates(
     db_type: str = Query("news", pattern="^(news|rss)$"),
     settings: WebSettings = Depends(get_settings),
 ):
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(tools["data_query"].get_available_dates(db_type))
@@ -63,7 +112,7 @@ def get_available_dates(
 
 @router.get("/system/schedule", summary="调度状态与下一次执行推算（三态降级）")
 def get_schedule(settings: WebSettings = Depends(get_settings)):
-    tools = get_action_tools(str(settings.project_root), settings.data_root)
+    tools = get_action_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(tools["system"].get_next_schedule_run())
@@ -82,7 +131,7 @@ def get_source_health(
     if date is not None:
         validate_date_string(date, "date")
 
-    tools = get_read_tools(str(settings.project_root), settings.data_root)
+    tools = get_read_tools(str(settings.project_root), str(settings.output_root))
 
     def produce():
         return unwrap_tool_result(tools["data_query"].get_source_health(date))
@@ -98,19 +147,18 @@ def get_source_health(
 # 写路径（design/03 §2.1 🔑 端点；POST 一律要求 X-API-Key，AuthMiddleware 强制）
 # ============================================
 
-_crawl_lock = threading.Lock()
-
-
 class _CrawlBody(BaseModel):
     platforms: list[str] | None = None
-    save_to_local: bool = False
+    save_to_local: bool = True
     include_url: bool = False
 
 
-@router.post("/crawl/trigger", summary="触发轻量抓取（写库；成功后分析缓存将被清空）")
+@router.post("/crawl/trigger", summary="排队轻量抓取任务", status_code=202, dependencies=[Depends(require_api_key)])
 def trigger_crawl(
     body: _CrawlBody | None = None,
     settings: WebSettings = Depends(get_settings),
+    runner=Depends(get_pipeline_runner),
+    db=Depends(get_web_db),
 ):
     """
     轻量抓取（SystemManagementTools.trigger_crawl）。
@@ -118,25 +166,23 @@ def trigger_crawl(
     并发保护：web 层 threading.Lock 占锁（tools 层无并发保护，差异#5 计划项），
     占锁失败返回 409。成功后工具内部清空进程缓存（含长 TTL 分析缓存，差异#13）。
     """
-    payload = body or _CrawlBody()
-    if not _crawl_lock.acquire(blocking=False):
-        raise ApiError(409, "RATE_LIMITED", "已有一次抓取在执行中，请稍候")
+    payload = (body or _CrawlBody()).model_dump()
+    active = db.find_active("crawl")
+    if active:
+        raise ApiError(409, "ALREADY_RUNNING", "已有一次抓取在执行中", detail={"task_id": active["task_id"]})
+    job = db.create_job("crawl", payload)
     try:
-        tools = get_action_tools(str(settings.project_root), settings.data_root)
-        result = tools["system"].trigger_crawl(
-            platforms=payload.platforms or None,
-            save_to_local=payload.save_to_local,
-            include_url=payload.include_url,
-        )
-        data = unwrap_tool_result(result)
-        return ok(data)
-    finally:
-        _crawl_lock.release()
+        launch = runner.launch("crawl")
+    except Exception as exc:
+        db.fail(job["task_id"], "LAUNCH_FAILED", exc)
+        raise ApiError(500, "INTERNAL_ERROR", "抓取服务启动失败") from exc
+    return ok({"task_id": job["task_id"], "status": "queued", "launch": launch.describe()})
 
 
-@router.post("/pipeline/run", summary="触发完整管线（systemd-run transient unit 或 Popen 降级）", status_code=202)
+@router.post("/pipeline/run", summary="排队完整管线任务", status_code=202, dependencies=[Depends(require_api_key)])
 def run_pipeline(
     runner=Depends(get_pipeline_runner),
+    db=Depends(get_web_db),
 ):
     """
     完整管线（python -m trendradar，异步执行）。
@@ -145,32 +191,21 @@ def run_pipeline(
     - 本机开发：Popen 降级，输出追加到 output/pipeline_manual.log
     - 运行中再触发 → 409（附当前 unit/pid）
     """
-    from ..pipeline import LauncherUnavailable, PipelineAlreadyRunning
-
+    active = db.find_active("pipeline")
+    if active:
+        raise ApiError(409, "ALREADY_RUNNING", "管线已在运行中", detail={"task_id": active["task_id"]})
+    job = db.create_job("pipeline", {"source": "web"})
     try:
-        running, launch = runner.is_running()
-        if running:
-            raise ApiError(
-                409, "RATE_LIMITED",
-                f"管线已在运行中（{launch.describe()}），请等待完成",
-                detail={"launch": launch.describe()},
-            )
-        started = runner.launch()
-    except PipelineAlreadyRunning as e:
-        raise ApiError(
-            409, "RATE_LIMITED",
-            f"管线已在运行中（{e.launch.describe()}）",
-            detail={"launch": e.launch.describe()},
-        ) from e
-    except LauncherUnavailable as e:
-        raise ApiError(500, "INTERNAL_ERROR", str(e)) from e
+        started = runner.launch("pipeline")
+    except Exception as exc:
+        db.fail(job["task_id"], "LAUNCH_FAILED", exc)
+        raise ApiError(500, "INTERNAL_ERROR", "管线服务启动失败") from exc
+    return ok({"task_id": job["task_id"], "status": "queued", "launch": started.describe()})
 
-    return ok(
-        {
-            "started": True,
-            "mode": started.mode,
-            "unit": started.unit,
-            "pid": started.pid,
-            "description": "管线已异步启动；进度看 output/ 数据变化或 journalctl（systemd 模式）",
-        }
-    )
+
+@router.get("/system/jobs/{task_id}", summary="查询系统任务状态")
+def get_system_job(task_id: str, db=Depends(get_web_db)):
+    job = db.get_job(task_id)
+    if not job or job["kind"] not in {"pipeline", "crawl"}:
+        raise ApiError(404, "NOT_FOUND", "任务不存在")
+    return ok(job)

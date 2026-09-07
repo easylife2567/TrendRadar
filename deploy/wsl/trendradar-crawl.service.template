@@ -1,0 +1,15 @@
+[Unit]
+Description=TrendRadar queued lightweight crawl
+After=network.target
+
+[Service]
+Type=oneshot
+User=@RUN_USER@
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=@PROJECT_ROOT@/.venv/bin/python -m web_server.job_worker crawl
+EnvironmentFile=/etc/trendradar/web.env
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@OUTPUT_ROOT@
+PrivateTmp=true
+ProtectHome=read-only

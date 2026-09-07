@@ -8,11 +8,11 @@ After=network.target
 Type=oneshot
 User=@RUN_USER@
 WorkingDirectory=@PROJECT_ROOT@
-ExecStart=@PROJECT_ROOT@/.venv/bin/python -m trendradar
+ExecStart=@PROJECT_ROOT@/.venv/bin/python -m web_server.job_worker pipeline
 # 管线在非活跃时段空转退出，成本可忽略
 EnvironmentFile=/etc/trendradar/web.env
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=@PROJECT_ROOT@/output
+ReadWritePaths=@OUTPUT_ROOT@
 PrivateTmp=true
-ProtectHome=true
+ProtectHome=read-only

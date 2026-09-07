@@ -43,7 +43,7 @@ def _build_test_report_data(ctx: AppContext) -> Dict:
 def _create_test_html_file(ctx: AppContext) -> Optional[str]:
     try:
         now = ctx.get_time()
-        output_dir = Path("output") / "html" / ctx.format_date()
+        output_dir = Path(ctx.get_storage_manager().data_dir) / "html" / ctx.format_date()
         output_dir.mkdir(parents=True, exist_ok=True)
         html_path = output_dir / f"notification_test_{ctx.format_time()}.html"
         html_content = f"""<!DOCTYPE html>

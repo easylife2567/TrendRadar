@@ -32,6 +32,26 @@ def get_pipeline_runner(request: Request):
     return request.app.state.pipeline_runner
 
 
+def get_web_db(request: Request):
+    """Web-owned state database (jobs and sentiment results)."""
+    return request.app.state.web_db
+
+
+def apply_offset(data, offset: int, limit: int | None = None):
+    """Paginate list-shaped tool results without changing their container shape."""
+    stop = offset + limit if limit is not None else None
+    if isinstance(data, list):
+        return data[offset:stop]
+    if isinstance(data, dict):
+        copied = dict(data)
+        for key in ("items", "results", "news", "topics", "feeds", "data"):
+            if isinstance(copied.get(key), list):
+                copied[key] = copied[key][offset:stop]
+                break
+        return copied
+    return data
+
+
 def validate_date_string(value: str, field: str) -> str:
     r"""日期字符串早拒（design/06 §3：日期一律 ^\d{4}-\d{2}-\d{2}$）"""
     if not DATE_RE.match(value or ""):

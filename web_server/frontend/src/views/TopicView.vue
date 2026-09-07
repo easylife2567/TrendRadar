@@ -27,6 +27,7 @@ const trend = ref([]) // [{date, count, sample_titles}]
 const lifecycle = ref(null) // {lifecycle_data, analysis}
 const platformStats = ref(null) // {platform_stats, total_platforms}
 const failed = ref(false)
+const relatedNews = ref([])
 
 async function load() {
   const kw = keyword.value.trim()
@@ -40,14 +41,16 @@ async function load() {
   try {
     const qs = `topic=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}`
     // 三源独立容错：一挂不拖垮整页
-    const [tr, lc, cp] = await Promise.all([
+    const [tr, lc, cp, related] = await Promise.all([
       api.get(`/api/analytics/topic-trend?${qs}&analysis_type=trend`, { silent: true }).catch(() => null),
       api.get(`/api/analytics/topic-trend?${qs}&analysis_type=lifecycle`, { silent: true }).catch(() => null),
       api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}`, { silent: true }).catch(() => null),
+      api.get(`/api/news/search?query=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}&limit=12&include_url=true`, { silent: true }).catch(() => []),
     ])
     if (tr) trend.value = tr || []
     if (lc) lifecycle.value = lc
     if (cp) platformStats.value = cp
+    relatedNews.value = related || []
     searched.value = true
     if (!tr && !lc) failed.value = true
   } finally {
@@ -111,6 +114,7 @@ const trendOption = computed(() => {
 
 /* ---- 生命周期指标 ---- */
 const life = computed(() => lifecycle.value?.analysis || null)
+const lifeStage = computed(() => life.value?.stage || life.value?.lifecycle_stage || lifecycle.value?.stage || '—')
 
 /* ---- 平台关注度环形图（话题被提及数按平台占比） ---- */
 const platformOption = computed(() => {
@@ -190,6 +194,7 @@ const sampleTitles = computed(() => {
               <div><dt>{{ t('topics.peakDay') }}</dt><dd class="mono-num">{{ life.peak_date || '—' }}</dd></div>
               <div><dt>{{ t('topics.peakCount') }}</dt><dd class="mono-num">{{ life.peak_count ?? '—' }}</dd></div>
               <div><dt>{{ t('topics.lastSeen') }}</dt><dd class="mono-num">{{ life.last_appearance || '—' }}</dd></div>
+              <div><dt>{{ t('topics.stage') }}</dt><dd>{{ lifeStage }}</dd></div>
             </dl>
           </template>
           <p v-else class="muted">{{ t('topics.noLifecycle') }}</p>
@@ -202,10 +207,15 @@ const sampleTitles = computed(() => {
         </div>
       </div>
 
-      <div v-if="sampleTitles.length" class="card section">
+      <div v-if="relatedNews.length || sampleTitles.length" class="card section">
         <h2>{{ t('topics.relatedNews') }}</h2>
         <ul class="titles">
-          <li v-for="s in sampleTitles" :key="s">{{ s }}</li>
+          <li v-for="item in relatedNews" :key="item.platform + item.title">
+            <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+            <span v-else>{{ item.title }}</span>
+            <small v-if="item.date" class="mono-num">{{ item.date }}</small>
+          </li>
+          <li v-if="!relatedNews.length" v-for="s in sampleTitles" :key="s">{{ s }}</li>
         </ul>
       </div>
     </template>
@@ -287,6 +297,9 @@ const sampleTitles = computed(() => {
 .titles li:last-child {
   border-bottom: none;
 }
+
+.titles a { color: var(--text-primary); }
+.titles small { display: block; margin-top: 2px; color: var(--text-muted); }
 
 .muted {
   color: var(--text-muted);

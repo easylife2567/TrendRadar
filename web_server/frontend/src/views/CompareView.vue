@@ -20,8 +20,22 @@ function daysAgo(n) {
   return d.toISOString().slice(0, 10)
 }
 
-const dateA = ref(daysAgo(1))
-const dateB = ref(daysAgo(0))
+function weekRange(offsetWeeks = 0) {
+  const now = new Date()
+  const day = now.getDay() || 7
+  const monday = new Date(now)
+  monday.setDate(now.getDate() - day + 1 + offsetWeeks * 7)
+  const sunday = new Date(monday)
+  sunday.setDate(monday.getDate() + 6)
+  return [monday.toISOString().slice(0, 10), sunday.toISOString().slice(0, 10)]
+}
+
+const [lastWeekStart, lastWeekEnd] = weekRange(-1)
+const [thisWeekStart, thisWeekEnd] = weekRange(0)
+const dateAStart = ref(lastWeekStart)
+const dateAEnd = ref(lastWeekEnd)
+const dateBStart = ref(thisWeekStart)
+const dateBEnd = ref(thisWeekEnd)
 const topic = ref('')
 
 const loading = ref(false)
@@ -34,14 +48,19 @@ const byPlatform = ref(null)
 async function load() {
   loading.value = true
   try {
-    const qs = `period_a=${dateA.value}&period_b=${dateB.value}`
+    const qs = new URLSearchParams({
+      period_a_start: dateAStart.value,
+      period_a_end: dateAEnd.value,
+      period_b_start: dateBStart.value,
+      period_b_end: dateBEnd.value,
+    }).toString()
     const tq = topic.value.trim() ? `&topic=${encodeURIComponent(topic.value.trim())}` : ''
     const [ov, sh, ac, bp] = await Promise.all([
       api.get(`/api/analytics/compare-periods?${qs}&compare_type=overview${tq}`, { silent: true }).catch(() => null),
       api.get(`/api/analytics/compare-periods?${qs}&compare_type=topic_shift${tq}`, { silent: true }).catch(() => null),
       api.get(`/api/analytics/compare-periods?${qs}&compare_type=platform_activity${tq}`, { silent: true }).catch(() => null),
       topic.value.trim()
-        ? api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(topic.value.trim())}&start=${dateA.value}&end=${dateB.value}`, { silent: true }).catch(() => null)
+        ? api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(topic.value.trim())}&start=${dateBStart.value}&end=${dateBEnd.value}`, { silent: true }).catch(() => null)
         : Promise.resolve(null),
     ])
     overview.value = ov
@@ -52,6 +71,14 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function applyWeekPreset() {
+  const a = weekRange(-1)
+  const b = weekRange(0)
+  ;[dateAStart.value, dateAEnd.value] = a
+  ;[dateBStart.value, dateBEnd.value] = b
+  load()
 }
 
 load() /* 初次进入即用默认近两天对比 */
@@ -109,14 +136,17 @@ const disappearedKeywords = computed(() => overview.value?.keyword_analysis?.dis
     <form class="filters card" @submit.prevent="load">
       <label class="field">
         <span class="micro-label">{{ t('compare.periodA') }}</span>
-        <input v-model="dateA" class="input" type="date" />
+        <input v-model="dateAStart" class="input" type="date" :aria-label="t('compare.start')" />
+        <input v-model="dateAEnd" class="input" type="date" :aria-label="t('compare.end')" />
       </label>
       <label class="field">
         <span class="micro-label">{{ t('compare.periodB') }}</span>
-        <input v-model="dateB" class="input" type="date" />
+        <input v-model="dateBStart" class="input" type="date" :aria-label="t('compare.start')" />
+        <input v-model="dateBEnd" class="input" type="date" :aria-label="t('compare.end')" />
       </label>
       <input v-model="topic" class="input" type="search" :placeholder="t('compare.topicPlaceholder')" />
       <button class="btn btn-primary" type="submit" :disabled="loading">{{ t('compare.submit') }}</button>
+      <button class="btn btn-secondary" type="button" @click="applyWeekPreset">{{ t('compare.weekPreset') }}</button>
     </form>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>

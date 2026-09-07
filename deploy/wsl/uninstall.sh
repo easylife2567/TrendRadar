@@ -9,13 +9,21 @@ KEEP_ENV=1
 echo "停止并禁用服务..."
 systemctl disable --now trendradar-web.service 2>/dev/null || true
 systemctl disable --now trendradar-scheduler.timer 2>/dev/null || true
+systemctl disable --now trendradar-backup.timer 2>/dev/null || true
+systemctl disable --now trendradar-restore-check.timer 2>/dev/null || true
 systemctl disable --now trendradar-mcp.service 2>/dev/null || true
 
 echo "移除单元文件..."
 rm -f /etc/systemd/system/trendradar-web.service \
       /etc/systemd/system/trendradar-scheduler.service \
       /etc/systemd/system/trendradar-scheduler.timer \
+      /etc/systemd/system/trendradar-crawl.service \
+      /etc/systemd/system/trendradar-backup.service \
+      /etc/systemd/system/trendradar-backup.timer \
+      /etc/systemd/system/trendradar-restore-check.service \
+      /etc/systemd/system/trendradar-restore-check.timer \
       /etc/systemd/system/trendradar-mcp.service
+rm -f /etc/polkit-1/rules.d/50-trendradar.rules
 systemctl daemon-reload
 systemctl reset-failed 2>/dev/null || true
 

@@ -23,6 +23,8 @@ const { range, presets } = useDateRange('最近30天')
 const results = ref([])
 const searched = ref(false)
 const loading = ref(false)
+const platform = ref('')
+const sourceType = ref('hot')
 
 const modes = [
   { value: 'keyword', label: computed(() => t('search.modeKeyword')) },
@@ -36,7 +38,12 @@ async function runSearch() {
   loading.value = true
   try {
     const params = new URLSearchParams({ query: q, search_mode: mode.value, range: range.value, limit: '100' })
-    results.value = (await api.get(`/api/news/search?${params}`)) || []
+    if (platform.value.trim()) params.set('platforms', platform.value.trim())
+    if (sourceType.value !== 'hot') params.set('include_rss', 'true')
+    const rows = (await api.get(`/api/news/search?${params}`)) || []
+    results.value = sourceType.value === 'rss'
+      ? rows.filter((row) => ['rss', 'feed'].includes(String(row.type || row.source_type || '').toLowerCase()))
+      : rows
     searched.value = true
   } catch {
     /* toast 已弹 */
@@ -113,6 +120,12 @@ const platformDist = computed(() => {
       <select v-model="range" class="select">
         <option v-for="p in presets" :key="p.value" :value="p.value">{{ p.label }}</option>
       </select>
+      <input v-model="platform" class="input platform-filter" type="text" :placeholder="t('search.platformPlaceholder')" />
+      <select v-model="sourceType" class="select">
+        <option value="hot">{{ t('search.hotOnly') }}</option>
+        <option value="rss">{{ t('search.rssOnly') }}</option>
+        <option value="both">{{ t('search.hotAndRss') }}</option>
+      </select>
       <button class="btn btn-primary" type="submit" :disabled="loading">
         {{ t('search.submit') }}
       </button>
@@ -162,6 +175,8 @@ const platformDist = computed(() => {
   flex: 1;
   min-width: 220px;
 }
+
+.platform-filter { width: 160px; }
 
 .mode-switch {
   display: flex;

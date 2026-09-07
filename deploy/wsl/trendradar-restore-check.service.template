@@ -1,0 +1,14 @@
+[Unit]
+Description=Monthly TrendRadar backup restore drill
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=@PROJECT_ROOT@/deploy/wsl/restore-check.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@OUTPUT_ROOT@ /tmp
+PrivateTmp=true
+ProtectHome=read-only

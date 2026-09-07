@@ -25,6 +25,7 @@ from .errors import ApiError, register_error_handlers
 from .logging_mw import AccessLogMiddleware
 from .ratelimit import ANALYTICS_PER_MIN, DEFAULT_PER_MIN, RateLimitMiddleware
 from .settings import WebSettings, load_web_settings
+from .security import SecurityHeadersMiddleware
 
 _PLACEHOLDER_HTML = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -62,6 +63,9 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        _app.state.web_db.initialize()
+        _app.state.web_db.migrate_legacy_sentiment()
+        _app.state.web_db.mark_interrupted_jobs()
         start_cache_cleanup()
         yield
         stop_cache_cleanup()
@@ -77,10 +81,13 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
     )
     app.state.settings = settings
     app.state.project_root = settings.project_root
+    from .web_db import WebDatabase
+
+    app.state.web_db = WebDatabase(settings.output_root)
     # 手动管线启动器（POST /api/pipeline/run 用；app 级实例保证运行中判定的进程内一致性）
     from .pipeline import PipelineRunner
 
-    app.state.pipeline_runner = PipelineRunner(settings.project_root)
+    app.state.pipeline_runner = PipelineRunner(settings.project_root, settings.output_root)
 
     register_error_handlers(app)
 
@@ -144,6 +151,7 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
         default_per_min=DEFAULT_PER_MIN,
     )
     app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
 
     # ---- D9③：首启向导挂载点（仅本机模式；工作站/Docker 模式下 /setup 路由不存在） ----
     if mode == "local":

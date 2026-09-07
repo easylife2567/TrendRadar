@@ -76,7 +76,7 @@ select {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  height: 36px;
+  min-height: 44px;
   padding: 0 var(--sp-4);
   border-radius: var(--radius-ctrl);
   border: 1px solid transparent;
@@ -112,14 +112,14 @@ select {
 }
 
 .btn-sm {
-  height: 32px;
+  min-height: 44px;
   padding: 0 var(--sp-3);
 }
 
 /* 输入控件 */
 .input,
 .select {
-  height: 36px;
+  min-height: 44px;
   padding: 0 var(--sp-3);
   background: var(--bg-base);
   border: 1px solid var(--border-strong);

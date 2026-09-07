@@ -23,7 +23,7 @@ from ..utils.errors import MCPError, InvalidParameterError
 class DataQueryTools:
     """数据查询工具类"""
 
-    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None):
+    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None, output_root: str = None):
         """
         初始化数据查询工具
 
@@ -32,7 +32,7 @@ class DataQueryTools:
             readonly: 只读模式（透传数据服务，Web 层使用）
             data_root: 数据根目录覆盖（D9②）
         """
-        self.data_service = DataService(project_root, readonly=readonly, data_root=data_root)
+        self.data_service = DataService(project_root, readonly=readonly, data_root=data_root, output_root=output_root)
 
     def get_latest_news(
         self,
@@ -660,4 +660,3 @@ class DataQueryTools:
                     "message": str(e)
                 }
             }
-

@@ -210,7 +210,7 @@ class AppContext:
 
     def get_output_path(self, subfolder: str, filename: str) -> str:
         """获取输出路径（扁平化结构：output/类型/日期/文件名）"""
-        output_dir = Path("output") / subfolder / self.format_date()
+        output_dir = Path(self.get_storage_manager().data_dir) / subfolder / self.format_date()
         output_dir.mkdir(parents=True, exist_ok=True)
         return str(output_dir / filename)
 
@@ -332,7 +332,7 @@ class AppContext:
             mode=mode,
             update_info=update_info,
             rank_threshold=self.rank_threshold,
-            output_dir="output",
+            output_dir=str(self.get_storage_manager().data_dir),
             date_folder=self.format_date(),
             time_filename=self.format_time(),
             render_html_func=lambda *args, **kwargs: self.render_html(*args, rss_items=rss_items, rss_new_items=rss_new_items, ai_analysis=ai_analysis, standalone_data=standalone_data, **kwargs),

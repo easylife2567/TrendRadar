@@ -5,6 +5,7 @@ v2.0.0: 仅支持 SQLite 数据库，移除 TXT 文件支持
 新存储结构：output/{type}/{date}.db
 """
 
+import os
 import re
 import sqlite3
 import urllib.parse
@@ -22,7 +23,7 @@ from .cache_service import get_cache
 class ParserService:
     """数据解析服务类"""
 
-    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None):
+    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None, output_root: str = None):
         """
         初始化解析服务
 
@@ -40,6 +41,24 @@ class ParserService:
             self.project_root = Path(project_root)
 
         self.data_root = Path(data_root) if data_root else self.project_root
+        explicit_output = output_root or os.environ.get("TRENDRADAR_OUTPUT_ROOT", "").strip()
+        legacy_root = os.environ.get("TRENDRADAR_DATA_ROOT", "").strip()
+        if explicit_output:
+            self.output_root = Path(explicit_output)
+        elif data_root:
+            self.output_root = Path(data_root) / "output"
+        elif legacy_root:
+            print("Warning: TRENDRADAR_DATA_ROOT 已弃用，请改用 TRENDRADAR_OUTPUT_ROOT")
+            self.output_root = Path(legacy_root) / "output"
+        else:
+            configured = "output"
+            try:
+                raw = yaml.safe_load((self.project_root / "config" / "config.yaml").read_text(encoding="utf-8")) or {}
+                configured = ((raw.get("storage") or {}).get("local") or {}).get("data_dir") or "output"
+            except (OSError, ValueError, TypeError):
+                pass
+            candidate = Path(configured)
+            self.output_root = candidate if candidate.is_absolute() else self.project_root / candidate
         self.readonly = readonly
 
         self.cache = get_cache()
@@ -83,7 +102,7 @@ class ParserService:
             数据库文件路径，如果不存在则返回 None
         """
         date_str = self.get_date_folder_name(date)
-        db_path = self.data_root / "output" / db_type / f"{date_str}.db"
+        db_path = self.output_root / db_type / f"{date_str}.db"
         if db_path.exists():
             return db_path
         return None
@@ -493,7 +512,7 @@ class ParserService:
         Returns:
             日期字符串列表（YYYY-MM-DD 格式，降序排列）
         """
-        db_dir = self.data_root / "output" / db_type
+        db_dir = self.output_root / db_type
         if not db_dir.exists():
             return []
 

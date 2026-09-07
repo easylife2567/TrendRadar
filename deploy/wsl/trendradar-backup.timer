@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily TrendRadar encrypted backup
+
+[Timer]
+OnCalendar=*-*-* 03:25:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

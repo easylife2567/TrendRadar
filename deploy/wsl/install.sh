@@ -1,155 +1,152 @@
 #!/usr/bin/env bash
-# TrendRadar WSL 工作站一键安装（design/05 §4 七步）
-#
-# 用法：
-#   sudo bash install.sh [--project-root /opt/trendradar] [--run-user <user>] [--with-mcp]
-#
-# 步骤：前置检查 → uv sync → 渲染 systemd 单元 → 生成 API key →
-#       cloudflared 检测 → enable --now → 自检
-#
-# 注意：须以 root 运行（写 /etc/trendradar 与 /etc/systemd/system）。
-# 与 Docker 部署互斥：docker compose 的 WEBSERVER_PORT 也占 8080，
-# 同机请二选一（design/07 差异#7）。
-
+# Idempotent WSL/systemd installation for the Track A Web service.
 set -euo pipefail
 
 PROJECT_ROOT="/opt/trendradar"
-RUN_USER="${SUDO_USER:-$(logname 2>/dev/null || echo "$USER")}"
+RUN_USER="${SUDO_USER:-}"
+TIMER_MINUTES=15
 WITH_MCP=0
+UPGRADE=0
+
+usage() {
+    echo "Usage: sudo install.sh [--project-root PATH|--target PATH] --run-user USER [--timer 15|30] [--with-mcp] [--upgrade]"
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --project-root) PROJECT_ROOT="$2"; shift 2 ;;
-        --run-user)     RUN_USER="$2"; shift 2 ;;
-        --with-mcp)     WITH_MCP=1; shift ;;
-        *) echo "未知参数: $1"; exit 1 ;;
+        --project-root|--target) PROJECT_ROOT="$2"; shift 2 ;;
+        --run-user) RUN_USER="$2"; shift 2 ;;
+        --timer) TIMER_MINUTES="$2"; shift 2 ;;
+        --with-mcp) WITH_MCP=1; shift ;;
+        --upgrade) UPGRADE=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; usage; exit 2 ;;
     esac
 done
 
+say() { printf '\n[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ "$EUID" -eq 0 ]] || fail "installer must run with sudo"
+[[ "$PROJECT_ROOT" = /* ]] || fail "--project-root must be an absolute path"
+[[ "$RUN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || fail "--run-user is required and must be a local user name"
+[[ "$RUN_USER" != "root" ]] || fail "root is not a valid runtime user"
+id "$RUN_USER" >/dev/null 2>&1 || fail "runtime user does not exist: $RUN_USER"
+[[ "$TIMER_MINUTES" == "15" || "$TIMER_MINUTES" == "30" ]] || fail "--timer must be 15 or 30"
+[[ -d /run/systemd/system ]] || fail "systemd is not running; enable it in /etc/wsl.conf and restart WSL"
+[[ -f "$PROJECT_ROOT/pyproject.toml" ]] || fail "pyproject.toml not found below $PROJECT_ROOT"
+command -v uv >/dev/null 2>&1 || fail "uv is required"
+command -v openssl >/dev/null 2>&1 || fail "openssl is required"
+
+TEMPLATE_DIR="$PROJECT_ROOT/deploy/wsl"
+ENV_DIR="/etc/trendradar"
+WEB_ENV="$ENV_DIR/web.env"
+BACKUP_ENV="$ENV_DIR/backup.env"
+OUTPUT_ROOT="$PROJECT_ROOT/output"
+
+if [[ -r "$WEB_ENV" ]]; then
+    EXISTING_OUTPUT="$(sed -n 's/^TRENDRADAR_OUTPUT_ROOT=//p' "$WEB_ENV" | tail -1)"
+    [[ -z "$EXISTING_OUTPUT" ]] || OUTPUT_ROOT="$EXISTING_OUTPUT"
+fi
+[[ "$OUTPUT_ROOT" = /* ]] || OUTPUT_ROOT="$PROJECT_ROOT/$OUTPUT_ROOT"
+
+say "Preparing output ownership"
+install -d -m 0750 -o "$RUN_USER" -g "$RUN_USER" "$OUTPUT_ROOT"
+for name in news rss html txt web meta; do
+    install -d -m 0750 -o "$RUN_USER" -g "$RUN_USER" "$OUTPUT_ROOT/$name"
+done
+
+say "Synchronizing the locked Python environment"
 cd "$PROJECT_ROOT"
-TEMPLATE_DIR="$(dirname "$0")"
-
-say()  { printf '\n\033[1;36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*"; }
-fail() { printf '\033[1;31m[失败]\033[0m %s\n' "$*" >&2; exit 1; }
-
-# ────────────────────────────────────────────
-# 1. 前置检查：systemd / uv / 端口 / 目录
-# ────────────────────────────────────────────
-say "1/7 前置检查"
-
-[[ -d /run/systemd/system ]] || fail "systemd 未运行。WSL 需先启用：/etc/wsl.conf 加 [boot]\nsystemd=true 后 wsl.exe --shutdown 重启"
-command -v uv >/dev/null 2>&1 || fail "uv 未安装：curl -LsSf https://astral.sh/uv/install.sh | sh"
-[[ -f pyproject.toml ]] || fail "请在仓库根运行（当前目录无 pyproject.toml）"
-
-# 端口读 config.yaml 的 web 段（非硬编码）
-read_web_port() {
-    uv run python - <<'EOF'
-import yaml
-cfg = yaml.safe_load(open("config/config.yaml", encoding="utf-8")) or {}
-print((cfg.get("web") or {}).get("port", 8080))
-EOF
-}
-WEB_PORT="$(read_web_port)" || fail "无法读取 config.yaml 的 web.port"
-MCP_PORT=3333
-
-for p in "$WEB_PORT" "$MCP_PORT"; do
-    if ss -ltn 2>/dev/null | grep -q ":${p} "; then
-        fail "端口 $p 已被占用（若装过 docker compose 版 TrendRadar，两者互斥，先停 docker）"
-    fi
-done
-[[ -d output/news ]] || echo "  提示：output/news 不存在——首次管线运行后才有数据，Web 先显示空态属正常"
-say "  systemd OK / uv OK / 端口 $WEB_PORT+$MCP_PORT 空闲 / 用户 $RUN_USER"
-
-# ────────────────────────────────────────────
-# 2. uv sync（锁定依赖）
-# ────────────────────────────────────────────
-say "2/7 uv sync --locked"
-uv sync --locked || fail "uv sync 失败"
-
-# ────────────────────────────────────────────
-# 3. 渲染 systemd 单元
-# ────────────────────────────────────────────
-say "3/7 渲染 systemd 单元（web / scheduler.timer$( [[ $WITH_MCP -eq 1 ]] && echo ' / mcp' )）"
-render() {
-    sed -e "s|@PROJECT_ROOT@|$PROJECT_ROOT|g" \
-        -e "s|@RUN_USER@|$RUN_USER|g" \
-        -e "s|@WEB_PORT@|$WEB_PORT|g" \
-        -e "s|@MCP_PORT@|$MCP_PORT|g" \
-        "$1" > "/etc/systemd/system/$2"
-    echo "  /etc/systemd/system/$2"
-}
-render "$TEMPLATE_DIR/trendradar-web.service.template"        "trendradar-web.service"
-render "$TEMPLATE_DIR/trendradar-scheduler.service.template"  "trendradar-scheduler.service"
-cp  "$TEMPLATE_DIR/trendradar-scheduler.timer" /etc/systemd/system/trendradar-scheduler.timer
-echo "  /etc/systemd/system/trendradar-scheduler.timer"
-if [[ $WITH_MCP -eq 1 ]]; then
-    render "$TEMPLATE_DIR/trendradar-mcp.service.template" "trendradar-mcp.service"
+uv sync --locked
+if [[ "$UPGRADE" -eq 1 ]]; then
+    echo "Upgrade mode reused the existing checkout and refreshed locked dependencies."
 fi
 
-# ────────────────────────────────────────────
-# 4. API key：无则生成（root:600）
-# ────────────────────────────────────────────
-say "4/7 API key（/etc/trendradar/web.env）"
-mkdir -p /etc/trendradar
-chmod 700 /etc/trendradar
-if [[ -s /etc/trendradar/web.env ]] && grep -q "^TRENDRADAR_API_KEY=" /etc/trendradar/web.env; then
-    echo "  已存在，保留（key 不回显）"
-else
-    KEY="$(openssl rand -hex 32)"
+say "Writing protected environment files"
+install -d -m 0700 -o root -g root "$ENV_DIR"
+if [[ ! -f "$WEB_ENV" ]]; then
+    umask 077
     {
-        echo "TRENDRADAR_API_KEY=$KEY"
+        echo "TRENDRADAR_API_KEY=$(openssl rand -hex 32)"
+        echo "AI_API_KEY="
         echo "TRENDRADAR_ENV=prod"
-    } > /etc/trendradar/web.env
-    chmod 600 /etc/trendradar/web.env
-    echo "  已生成新 key（root:600）。查看：sudo cat /etc/trendradar/web.env"
-fi
-
-# ────────────────────────────────────────────
-# 5. cloudflared 检测（可选组件，不强装）
-# ────────────────────────────────────────────
-say "5/7 cloudflared 检测"
-if command -v cloudflared >/dev/null 2>&1; then
-    echo "  已安装。隧道配置参考：deploy/wsl/cloudflared-config.example.yml"
-    systemctl list-unit-files 2>/dev/null | grep -q cloudflared \
-        || echo "  提示：cloudflared.service 未安装——公网发布前需完成（design/05 §3.3）"
+        echo "TRENDRADAR_OUTPUT_ROOT=$OUTPUT_ROOT"
+        echo "LOCAL_RETENTION_DAYS=90"
+    } > "$WEB_ENV"
 else
-    echo "  未安装（跳过）。公网发布需：官方 apt 源安装 + tunnel create + /etc/cloudflared/config.yml"
+    grep -q '^TRENDRADAR_API_KEY=' "$WEB_ENV" || echo "TRENDRADAR_API_KEY=$(openssl rand -hex 32)" >> "$WEB_ENV"
+    grep -q '^AI_API_KEY=' "$WEB_ENV" || echo "AI_API_KEY=" >> "$WEB_ENV"
+    grep -q '^TRENDRADAR_ENV=' "$WEB_ENV" || echo "TRENDRADAR_ENV=prod" >> "$WEB_ENV"
+    grep -q '^TRENDRADAR_OUTPUT_ROOT=' "$WEB_ENV" || echo "TRENDRADAR_OUTPUT_ROOT=$OUTPUT_ROOT" >> "$WEB_ENV"
+    grep -q '^LOCAL_RETENTION_DAYS=' "$WEB_ENV" || echo "LOCAL_RETENTION_DAYS=90" >> "$WEB_ENV"
+fi
+chmod 0600 "$WEB_ENV"
+if [[ ! -f "$BACKUP_ENV" ]]; then
+    install -m 0600 "$TEMPLATE_DIR/backup.env.example" "$BACKUP_ENV"
 fi
 
-# ────────────────────────────────────────────
-# 6. 启动
-# ────────────────────────────────────────────
-say "6/7 daemon-reload + enable --now"
+say "Rendering fixed systemd units"
+render() {
+    sed \
+        -e "s|@PROJECT_ROOT@|$PROJECT_ROOT|g" \
+        -e "s|@RUN_USER@|$RUN_USER|g" \
+        -e "s|@WEB_PORT@|8080|g" \
+        -e "s|@MCP_PORT@|3333|g" \
+        -e "s|@OUTPUT_ROOT@|$OUTPUT_ROOT|g" \
+        -e "s|@TIMER_MINUTES@|$TIMER_MINUTES|g" \
+        "$1" > "/etc/systemd/system/$2"
+}
+render "$TEMPLATE_DIR/trendradar-web.service.template" trendradar-web.service
+render "$TEMPLATE_DIR/trendradar-scheduler.service.template" trendradar-scheduler.service
+render "$TEMPLATE_DIR/trendradar-crawl.service.template" trendradar-crawl.service
+render "$TEMPLATE_DIR/trendradar-scheduler.timer" trendradar-scheduler.timer
+render "$TEMPLATE_DIR/trendradar-backup.service.template" trendradar-backup.service
+render "$TEMPLATE_DIR/trendradar-backup.timer" trendradar-backup.timer
+render "$TEMPLATE_DIR/trendradar-restore-check.service.template" trendradar-restore-check.service
+render "$TEMPLATE_DIR/trendradar-restore-check.timer" trendradar-restore-check.timer
+if [[ "$WITH_MCP" -eq 1 ]]; then
+    render "$TEMPLATE_DIR/trendradar-mcp.service.template" trendradar-mcp.service
+fi
+
+say "Installing narrow polkit authorization"
+POLKIT_RULE="/etc/polkit-1/rules.d/50-trendradar.rules"
+install -d -m 0755 /etc/polkit-1/rules.d
+{
+    echo "polkit.addRule(function(action, subject) {"
+    echo "  if (action.id == 'org.freedesktop.systemd1.manage-units' && subject.user == '$RUN_USER') {"
+    echo "    var unit = action.lookup('unit');"
+    echo "    var verb = action.lookup('verb');"
+    echo "    if (verb == 'start' && (unit == 'trendradar-scheduler.service' || unit == 'trendradar-crawl.service')) return polkit.Result.YES;"
+    echo "  }"
+    echo "});"
+} > "$POLKIT_RULE"
+chmod 0644 "$POLKIT_RULE"
+
+say "Starting loopback-only services"
 systemctl daemon-reload
-systemctl enable --now trendradar-web.service
-systemctl enable --now trendradar-scheduler.timer
-[[ $WITH_MCP -eq 1 ]] && systemctl enable --now trendradar-mcp.service
-
-# ────────────────────────────────────────────
-# 7. 自检
-# ────────────────────────────────────────────
-say "7/7 自检"
-sleep 3
-for unit in trendradar-web.service trendradar-scheduler.timer; do
-    state="$(systemctl is-active "$unit" || true)"
-    [[ "$state" == "active" ]] || { journalctl -u "$unit" -n 20 --no-pager; fail "$unit 未 active"; }
-    echo "  $unit: active"
-done
-[[ $WITH_MCP -eq 1 ]] && echo "  trendradar-mcp.service: $(systemctl is-active trendradar-mcp.service || true)"
-
-if curl -sf "http://127.0.0.1:${WEB_PORT}/api/system/status" | grep -q '"success":true'; then
-    echo "  /api/system/status: OK"
+systemctl enable --now trendradar-web.service trendradar-scheduler.timer
+if [[ "$WITH_MCP" -eq 1 ]]; then
+    systemctl enable --now trendradar-mcp.service
 else
-    journalctl -u trendradar-web.service -n 20 --no-pager
-    fail "API 自检失败"
+    systemctl disable --now trendradar-mcp.service 2>/dev/null || true
 fi
 
-say "安装完成"
-cat <<TIP
+if grep -q '^RESTIC_REPOSITORY=.\+' "$BACKUP_ENV" && grep -q '^AWS_ACCESS_KEY_ID=.\+' "$BACKUP_ENV"; then
+    command -v restic >/dev/null 2>&1 || fail "backup.env is configured but restic is not installed"
+    systemctl enable --now trendradar-backup.timer trendradar-restore-check.timer
+else
+    echo "Backup timers are installed but disabled until $BACKUP_ENV is configured."
+fi
 
-  下一步：
-  1. 公网发布：cloudflared 隧道（参考 deploy/wsl/cloudflared-config.example.yml）
-  2. 前端验证：浏览器打开 https://<你的域名>/（手机 4G 再验一次，排除局域网假象）
-  3. 破坏性自愈测试：Windows 侧 wsl.exe --shutdown 后等 30s 重开，三单元应自愈
-  4. 实机 smoke：bash deploy/wsl/smoke_api.sh http://127.0.0.1:${WEB_PORT}
-TIP
+sleep 2
+systemctl is-active --quiet trendradar-web.service || {
+    journalctl -u trendradar-web.service -n 30 --no-pager
+    fail "trendradar-web.service failed"
+}
+curl -fsS "http://127.0.0.1:8080/api/system/status" >/dev/null || fail "Web API health check failed"
+
+say "Installation complete"
+echo "Web and MCP remain bound to loopback. From macOS use:"
+echo "  ssh -N -L 8080:127.0.0.1:8080 <windows-host>"
+echo "Set AI_API_KEY in $WEB_ENV and R2/restic credentials in $BACKUP_ENV."

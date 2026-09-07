@@ -12,6 +12,7 @@ API Key 不进本模块——认证凭据统一由 web_server/auth.py 从环境�
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,12 +31,13 @@ class WebSettings:
     port: int = 8080
     require_read_key: bool = False
     cache_ttl_overrides: dict = field(default_factory=dict)
-    data_root: Path | None = None        # 数据根目录（含 output/ 的目录），None = project_root
+    output_root_override: Path | None = None  # 精确指向 output 目录
+    data_root: Path | None = None        # 旧语义：包含 output/ 的目录，仅兼容一个版本
 
     @property
     def output_root(self) -> Path:
         """output/ 目录：所有按日分库与报告的根（D9② 路径解析集中于此）"""
-        return (self.data_root or self.project_root) / "output"
+        return self.output_root_override or (self.data_root or self.project_root) / "output"
 
 
 def load_web_settings(project_root: Path | str | None = None, mode: str = "server") -> WebSettings:
@@ -60,8 +62,32 @@ def load_web_settings(project_root: Path | str | None = None, mode: str = "serve
             return default
         return v.strip().lower() in ("1", "true", "yes", "on")
 
-    data_root_cfg = str(web_cfg.get("data_root") or "").strip() or None
+    storage_local = ((yaml_cfg.get("storage") or {}).get("local") or {}) if 'yaml_cfg' in locals() else {}
+    output_root_env = os.environ.get("TRENDRADAR_OUTPUT_ROOT", "").strip() or None
     data_root_env = os.environ.get("TRENDRADAR_DATA_ROOT", "").strip() or None
+    data_root_cfg = str(web_cfg.get("data_root") or "").strip() or None
+    storage_data_dir = str(storage_local.get("data_dir") or "").strip() or None
+
+    output_root: Path | None = None
+    if output_root_env:
+        output_root = Path(output_root_env).expanduser()
+    elif data_root_env:
+        warnings.warn(
+            "TRENDRADAR_DATA_ROOT is deprecated; use TRENDRADAR_OUTPUT_ROOT pointing to output itself",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        output_root = Path(data_root_env).expanduser() / "output"
+    elif storage_data_dir:
+        candidate = Path(storage_data_dir).expanduser()
+        output_root = candidate if candidate.is_absolute() else root / candidate
+    elif data_root_cfg:
+        warnings.warn(
+            "web.data_root is deprecated; use storage.local.data_dir or TRENDRADAR_OUTPUT_ROOT",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        output_root = Path(data_root_cfg).expanduser() / "output"
 
     return WebSettings(
         project_root=root,
@@ -72,7 +98,8 @@ def load_web_settings(project_root: Path | str | None = None, mode: str = "serve
         port=int(os.environ.get("TRENDRADAR_WEB_PORT", "").strip() or web_cfg.get("port", 8080)),
         require_read_key=_env_bool("TRENDRADAR_REQUIRE_READ_KEY", bool(web_cfg.get("require_read_key", False))),
         cache_ttl_overrides=dict(web_cfg.get("cache_ttl_overrides") or {}),
-        data_root=Path(data_root_env or data_root_cfg) if (data_root_env or data_root_cfg) else None,
+        output_root_override=output_root,
+        data_root=None,
     )
 
 
@@ -80,7 +107,7 @@ def resolve_data_root(settings: WebSettings) -> Path:
     """
     解析数据根目录（D9②）。
 
-    优先级：TRENDRADAR_DATA_ROOT > web.data_root > 项目根。
-    返回包含 output/ 的目录本身。
+    已弃用兼容函数。返回精确 output 目录；新代码直接使用 settings.output_root。
     """
-    return settings.data_root or settings.project_root
+    warnings.warn("resolve_data_root is deprecated; use settings.output_root", DeprecationWarning, stacklevel=2)
+    return settings.output_root

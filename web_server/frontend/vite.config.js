@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
+const apiProxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080'
+
 // design/04 §7：build 产物输出到 web_server/static/（dist 提交 git，部署侧免 Node）
 export default defineConfig({
   plugins: [vue()],
@@ -16,7 +18,7 @@ export default defineConfig({
   server: {
     proxy: {
       // 开发时代理 /api 到本机 web 服务（design/04 §7）
-      '/api': 'http://127.0.0.1:8080',
+      '/api': apiProxyTarget,
     },
   },
 })

@@ -961,7 +961,7 @@ class NewsAnalyzer:
             f"配置的监控平台: {[p.get('name', p['id']) for p in self.ctx.platforms]}"
         )
         print(f"开始爬取数据，请求间隔 {self.request_interval} 毫秒")
-        Path("output").mkdir(parents=True, exist_ok=True)
+        Path(self.storage_manager.data_dir).mkdir(parents=True, exist_ok=True)
 
         results, id_to_name, failed_ids = self.data_fetcher.crawl_websites(
             ids, self.request_interval, domain_rules=domain_rules
@@ -1372,7 +1372,7 @@ class NewsAnalyzer:
             # 保存 HTML 文件（扁平化结构：output/html/日期/）
             date_folder = self.ctx.format_date()
             time_filename = self.ctx.format_time()
-            output_dir = Path("output") / "html" / date_folder
+            output_dir = Path(self.storage_manager.data_dir) / "html" / date_folder
             output_dir.mkdir(parents=True, exist_ok=True)
 
             file_path = output_dir / f"rss_{time_filename}.html"

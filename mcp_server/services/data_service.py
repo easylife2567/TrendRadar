@@ -33,7 +33,7 @@ class DataService:
         '热搜', '刷屏', '引发', '关注', '网友', '评论', '转发', '点赞'
     }
 
-    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None):
+    def __init__(self, project_root: str = None, readonly: bool = False, data_root: str = None, output_root: str = None):
         """
         初始化数据服务
 
@@ -42,7 +42,7 @@ class DataService:
             readonly: 只读模式（透传给 ParserService，Web 层使用）
             data_root: 数据根目录覆盖（D9②，透传给 ParserService）
         """
-        self.parser = ParserService(project_root, readonly=readonly, data_root=data_root)
+        self.parser = ParserService(project_root, readonly=readonly, data_root=data_root, output_root=output_root)
         self.cache = get_cache()
 
     @staticmethod
@@ -591,7 +591,7 @@ class DataService:
             系统状态字典
         """
         # 获取数据统计
-        output_dir = self.parser.project_root / "output"
+        output_dir = self.parser.output_root
 
         total_storage = 0
 

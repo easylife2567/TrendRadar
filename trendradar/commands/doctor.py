@@ -44,7 +44,7 @@ def _save_report(
     }
 
     try:
-        output_dir = Path("output") / "meta"
+        output_dir = Path(os.environ.get("TRENDRADAR_OUTPUT_ROOT", "output")) / "meta"
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / "doctor_report.json"
         output_path.write_text(
@@ -188,7 +188,7 @@ def _check_with_config(results: List[Tuple[str, str, str]], config: Dict) -> Non
 
     # 8) 输出目录可写检查
     try:
-        output_dir = Path("output")
+        output_dir = Path(os.environ.get("TRENDRADAR_OUTPUT_ROOT", "output"))
         output_dir.mkdir(parents=True, exist_ok=True)
         probe_file = output_dir / ".doctor_write_probe"
         probe_file.write_text("ok", encoding="utf-8")

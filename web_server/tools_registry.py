@@ -26,11 +26,11 @@ _read_tools: Dict[str, Dict] = {}
 _action_tools: Dict[str, Dict] = {}
 
 
-def _instance_key(project_root: str, data_root: str | None) -> str:
-    return f"{project_root}|{data_root or ''}"
+def _instance_key(project_root: str, output_root: str | None) -> str:
+    return f"{project_root}|{output_root or ''}"
 
 
-def get_read_tools(project_root: str, data_root: str | None = None) -> Dict:
+def get_read_tools(project_root: str, output_root: str | None = None) -> Dict:
     """
     获取只读工具集（查询/分析/检索），进程内惰性单例
 
@@ -41,18 +41,18 @@ def get_read_tools(project_root: str, data_root: str | None = None) -> Dict:
     Returns:
         {"data_query": DataQueryTools, "analytics": AnalyticsTools, "search": SearchTools}
     """
-    key = _instance_key(project_root, data_root)
+    key = _instance_key(project_root, output_root)
     with _REGISTRY_LOCK:
         if key not in _read_tools:
             _read_tools[key] = {
-                "data_query": DataQueryTools(project_root, readonly=True, data_root=data_root),
-                "analytics": AnalyticsTools(project_root, readonly=True, data_root=data_root),
-                "search": SearchTools(project_root, readonly=True, data_root=data_root),
+                "data_query": DataQueryTools(project_root, readonly=True, output_root=output_root),
+                "analytics": AnalyticsTools(project_root, readonly=True, output_root=output_root),
+                "search": SearchTools(project_root, readonly=True, output_root=output_root),
             }
         return _read_tools[key]
 
 
-def get_action_tools(project_root: str, data_root: str | None = None) -> Dict:
+def get_action_tools(project_root: str, output_root: str | None = None) -> Dict:
     """
     获取动作工具集（系统管理），进程内惰性单例
 
@@ -66,10 +66,10 @@ def get_action_tools(project_root: str, data_root: str | None = None) -> Dict:
     Returns:
         {"system": SystemManagementTools}
     """
-    key = _instance_key(project_root, data_root)
+    key = _instance_key(project_root, output_root)
     with _REGISTRY_LOCK:
         if key not in _action_tools:
             _action_tools[key] = {
-                "system": SystemManagementTools(project_root, data_root=data_root),
+                "system": SystemManagementTools(project_root, output_root=output_root),
             }
         return _action_tools[key]

@@ -13,9 +13,10 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=@PROJECT_ROOT@/output
+EnvironmentFile=/etc/trendradar/web.env
+ReadWritePaths=@OUTPUT_ROOT@
 PrivateTmp=true
-ProtectHome=true
+ProtectHome=read-only
 
 [Install]
 WantedBy=multi-user.target

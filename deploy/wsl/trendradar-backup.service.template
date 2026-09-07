@@ -1,0 +1,14 @@
+[Unit]
+Description=TrendRadar encrypted restic backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=@PROJECT_ROOT@/deploy/wsl/backup.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@OUTPUT_ROOT@ /tmp
+PrivateTmp=true
+ProtectHome=read-only

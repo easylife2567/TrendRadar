@@ -17,7 +17,7 @@ from ..utils.errors import MCPError, CrawlTaskError
 class SystemManagementTools:
     """系统管理工具类"""
 
-    def __init__(self, project_root: str = None, data_root: str = None):
+    def __init__(self, project_root: str = None, data_root: str = None, output_root: str = None):
         """
         初始化系统管理工具
 
@@ -26,7 +26,7 @@ class SystemManagementTools:
             data_root: 数据根目录覆盖（D9②；注意本类非只读，readonly 恒为 False
                        以保证 trigger_crawl 写库能力）
         """
-        self.data_service = DataService(project_root, readonly=False, data_root=data_root)
+        self.data_service = DataService(project_root, readonly=False, data_root=data_root, output_root=output_root)
         if project_root:
             self.project_root = Path(project_root)
         else:
@@ -421,7 +421,7 @@ class SystemManagementTools:
             )
 
             storage = LocalStorageBackend(
-                data_dir=str(self.project_root / "output"),
+                data_dir=str(self.data_service.parser.output_root),
                 enable_txt=True, enable_html=True, timezone=timezone
             )
 

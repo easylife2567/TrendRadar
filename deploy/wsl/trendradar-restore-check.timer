@@ -1,0 +1,10 @@
+[Unit]
+Description=Monthly TrendRadar backup restore drill
+
+[Timer]
+OnCalendar=monthly
+RandomizedDelaySec=3600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

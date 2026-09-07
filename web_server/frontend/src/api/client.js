@@ -91,9 +91,33 @@ async function request(path, { method = 'GET', body, timeout = 8000, silent = fa
   }
 }
 
+async function requestBlob(path, { timeout = 15000, silent = false } = {}) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeout)
+  const headers = {}
+  const apiKey = localStorage.getItem(KEY_STORAGE)
+  if (apiKey) headers['X-API-Key'] = apiKey
+  try {
+    const res = await fetch(path, { headers, signal: ctrl.signal })
+    if (!res.ok) {
+      let payload = null
+      try { payload = await res.json() } catch { /* non-JSON upstream error */ }
+      throw new ApiError(payload?.error?.code || 'HTTP_ERROR', payload?.error?.message || `HTTP ${res.status}`, res.status)
+    }
+    return await res.blob()
+  } catch (err) {
+    const actual = err.name === 'AbortError' ? new ApiError('TIMEOUT', '请求超时，请检查网络', 0) : err
+    if (!silent) toastError(actual)
+    throw actual
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export const api = {
   get: (path, opts) => request(path, opts),
   post: (path, body, opts) => request(path, { method: 'POST', body, ...opts }),
+  blob: (path, opts) => requestBlob(path, opts),
 }
 
 export function getStoredApiKey() {
@@ -103,4 +127,8 @@ export function getStoredApiKey() {
 export function setStoredApiKey(key) {
   if (key) localStorage.setItem(KEY_STORAGE, key.trim())
   else localStorage.removeItem(KEY_STORAGE)
+}
+
+export function clearStoredApiKey() {
+  localStorage.removeItem(KEY_STORAGE)
 }

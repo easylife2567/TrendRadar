@@ -6,7 +6,7 @@
  * 文案注意（07 差异#13）：手动抓取成功后分析缓存将被清空；两按钮语义差异要写明。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, getStoredApiKey, setStoredApiKey, toast } from '../api/client'
+import { api, clearStoredApiKey, getStoredApiKey, setStoredApiKey, toast } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import { hhmm } from '../utils/time'
 import SourceHealthGrid from '../components/SourceHealthGrid.vue'
@@ -32,6 +32,8 @@ async function fetchAll() {
  * next_period = {key,name,start:"HH:MM",end,date:"YYYY-MM-DD"}（tools 层 _find_next_period） */
 const countdown = ref('')
 let timer = null
+let jobTimer = null
+const operationJobs = ref({ crawl: null, pipeline: null })
 
 const nextTime = computed(() => {
   const np = schedule.value?.next_period
@@ -68,8 +70,12 @@ onMounted(async () => {
   await fetchAll()
   tick()
   timer = setInterval(tick, 30000)
+  jobTimer = setInterval(pollJobs, 3000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  clearInterval(jobTimer)
+})
 
 /* ---- 手动操作（🔑 + 二次确认） ---- */
 const apiKey = ref(getStoredApiKey())
@@ -79,6 +85,23 @@ function saveKey() {
   apiKey.value = apiKey.value.trim()
   setStoredApiKey(apiKey.value)
   if (apiKey.value) toast(t('system.keySaved'), { type: 'success' })
+}
+
+function clearKey() {
+  clearStoredApiKey()
+  apiKey.value = ''
+  toast(t('system.keyCleared'), { type: 'success' })
+}
+
+async function pollJobs() {
+  await api.get('/api/system/status', { silent: true }).then((d) => (status.value = d)).catch(() => {})
+  for (const kind of ['crawl', 'pipeline']) {
+    const job = operationJobs.value[kind]
+    if (!job?.task_id || ['succeeded', 'failed'].includes(job.status)) continue
+    await api.get(`/api/system/jobs/${job.task_id}`, { silent: true })
+      .then((value) => (operationJobs.value[kind] = value))
+      .catch(() => {})
+  }
 }
 
 async function guardedAction(kind) {
@@ -91,10 +114,12 @@ async function guardedAction(kind) {
   busy.value = kind
   try {
     if (kind === 'crawl') {
-      await api.post('/api/crawl/trigger', {}, { timeout: 120000 })
+      const job = await api.post('/api/crawl/trigger', {}, { timeout: 30000 })
+      operationJobs.value.crawl = job
       toast(t('system.crawlStarted'), { type: 'success' })
     } else {
-      await api.post('/api/pipeline/run', {}, { timeout: 30000 })
+      const job = await api.post('/api/pipeline/run', {}, { timeout: 30000 })
+      operationJobs.value.pipeline = job
       toast(t('system.pipelineStarted'), { type: 'success' })
     }
   } catch {
@@ -174,8 +199,16 @@ const scheduleText = computed(() => {
         <button class="btn btn-secondary" :disabled="busy === 'pipeline'" @click="guardedAction('pipeline')">
           🔑 {{ t('system.pipelineBtn') }}
         </button>
+        <button class="btn btn-secondary" type="button" @click="clearKey">{{ t('system.clearKey') }}</button>
       </div>
       <p class="micro-label">{{ t('system.actionsHint') }}</p>
+      <div class="job-list" aria-live="polite">
+        <p v-for="kind in ['crawl', 'pipeline']" :key="kind" v-show="operationJobs[kind]" class="job-state">
+          <strong>{{ kind === 'crawl' ? t('system.crawlBtn') : t('system.pipelineBtn') }}</strong>
+          · {{ operationJobs[kind]?.status }}
+          <span v-if="operationJobs[kind]?.error">· {{ operationJobs[kind].error.message }}</span>
+        </p>
+      </div>
     </div>
 
     <!-- 源健康灯板 -->
@@ -264,6 +297,9 @@ const scheduleText = computed(() => {
   flex: 1;
   min-width: 220px;
 }
+
+.job-list { margin-top: var(--sp-3); }
+.job-state { margin: var(--sp-1) 0; color: var(--text-secondary); font-size: var(--text-sm); }
 
 .date-chips {
   display: flex;

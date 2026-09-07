@@ -3,7 +3,7 @@
  * 报告归档 /reports（design/04 §3.7）
  * 日期网格（files 数 + 大小）→ 选中 iframe 嵌入 /api/reports/{date}/html
  */
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import EmptyState from '../components/EmptyState.vue'
@@ -13,6 +13,8 @@ const { t } = useI18n()
 const loading = ref(true)
 const reports = ref([]) // [{date, files:[{filename,size_bytes,modified_at}]}]
 const selected = ref('')
+const previewUrl = ref('')
+const previewLoading = ref(false)
 
 async function fetchReports() {
   reports.value = (await api.get('/api/reports')) || []
@@ -37,11 +39,32 @@ function fmtSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-const selectedSrc = computed(() =>
-  selected.value ? `/api/reports/${encodeURIComponent(selected.value)}/html` : ''
-)
+async function loadPreview(date) {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+  if (!date) return
+  previewLoading.value = true
+  try {
+    const blob = await api.blob(`/api/reports/${encodeURIComponent(date)}/html`)
+    previewUrl.value = URL.createObjectURL(blob)
+  } finally {
+    previewLoading.value = false
+  }
+}
 
-const isSelectedLatest = computed(() => selected.value === 'latest')
+async function downloadSelected() {
+  if (!selected.value) return
+  const blob = await api.blob(`/api/reports/${encodeURIComponent(selected.value)}/download`)
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `trendradar-${selected.value}.html`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+watch(selected, loadPreview)
+onUnmounted(() => previewUrl.value && URL.revokeObjectURL(previewUrl.value))
 </script>
 
 <template>
@@ -67,9 +90,19 @@ const isSelectedLatest = computed(() => selected.value === 'latest')
         </button>
       </div>
 
-      <p v-if="selected" class="view-hint">{{ t('reports.viewInIframe') }}</p>
+      <div v-if="selected" class="preview-head">
+        <p class="view-hint">{{ t('reports.viewInIframe') }}</p>
+        <button class="btn btn-secondary" type="button" @click="downloadSelected">{{ t('reports.download') }}</button>
+      </div>
       <div v-if="selected" class="iframe-wrap">
-        <iframe :src="selectedSrc" class="report-frame" :title="`report ${selected}`"></iframe>
+        <p v-if="previewLoading" class="loading">{{ t('common.loading') }}</p>
+        <iframe
+          v-else-if="previewUrl"
+          :src="previewUrl"
+          sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+          class="report-frame"
+          :title="`report ${selected}`"
+        ></iframe>
       </div>
     </template>
   </div>
@@ -131,6 +164,15 @@ const isSelectedLatest = computed(() => selected.value === 'latest')
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--sp-4);
+}
+
+.preview-head .view-hint { margin: 0; }
 
 .iframe-wrap {
   border: 1px solid var(--border-subtle);

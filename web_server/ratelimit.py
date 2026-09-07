@@ -56,6 +56,8 @@ def _client_ip(scope: dict, trust_cf_header: bool) -> str:
 
 
 def _bucket_class(path: str) -> str:
+    if path.startswith("/api/analytics/sentiment/tasks/"):
+        return "default"
     return "analytics" if path.startswith("/api/analytics") else "default"
 
 
