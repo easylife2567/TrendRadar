@@ -1,79 +1,134 @@
-# TrendRadar · WSL 工作站部署包
+# TrendRadar Track A · WSL 工作站部署
 
-把 TrendRadar 变成 7×24 常驻服务：systemd 三个单元 + cloudflared 公网发布。
-设计依据：design/05（部署）、design/06（安全）、design/07（阶段验收）。
+状态：代码侧已具备部署能力；空白 WSL、Windows 重启、R2 恢复和 7 天稳定性仍需在真实工作站验收。
 
-> **与 Docker 部署互斥**：docker compose 的 `WEBSERVER_PORT` 同样占 8080，
-> 同一台机器请二选一（本包自检会拒绝占用端口）。
+本部署把活数据与所有 SQLite 写操作留在 WSL ext4。macOS 只负责编辑前端、运行 Vite 和浏览器，通过 SSH 隧道访问 WSL API；不要通过 `\\wsl$`、SMB、sshfs 或网络文件系统直接打开活数据库。
 
-## 文件清单
-
-| 文件 | 用途 |
-|---|---|
-| `install.sh` | 一键安装（7 步：前置检查 → uv sync → 渲染单元 → 生成 key → cloudflared 检测 → 启动 → 自检） |
-| `uninstall.sh` | 卸载（保留 output/ 数据；`--purge-env` 连 key 一起删） |
-| `backup.sh` | 打包 output/ + config/（验收要求：每次备份后实际恢复验证一次） |
-| `smoke_api.sh` | API 冒烟测试（`--fixture` 本地自测 / 实机模式） |
-| `trendradar-*.service(.timer)` | systemd 单元模板（install.sh 渲染 `@VAR@`） |
-| `cloudflared-config.example.yml` | 隧道 ingress 参考（`/mcp`→3333，其余→8080） |
-
-## 三单元拓扑
-
-```
-cloudflared ──> trendradar-web.service (127.0.0.1:8080, FastAPI, 单进程)
-     │
-     ├── trendradar-scheduler.timer ──> trendradar-scheduler.service (one-shot 管线, 每 15 分钟)
-     └── (可选) trendradar-mcp.service (127.0.0.1:3333, MCP HTTP)
+```text
+macOS: Git checkout + Vite + browser
+                    │ SSH -L 8080
+Windows/WSL: FastAPI + fixed systemd jobs + SQLite
+                    │ consistent snapshots
+Cloudflare R2: encrypted restic repository
 ```
 
-- **单进程声明（v1）**：限流与 AI 护栏在进程内存，web.service 不加 workers
-- 管线在非活跃时段空转退出（D6），15 分钟周期成本可忽略
-- timer `Persistent=true`：Windows 更新重启后错过的补跑一次
+## 安全边界
 
-## 安装（WSL 工作站）
+- Web 固定绑定 `127.0.0.1:8080`，MCP（可选）固定绑定 `127.0.0.1:3333`。
+- 域名与公网安全验收前，不配置 Cloudflare ingress；开发访问只走 SSH。
+- 未来公网只发布 Web 8080。`cloudflared-config.example.yml` 没有 MCP ingress。
+- 所有 `POST/PUT/PATCH/DELETE /api/*` 都要求 `X-API-Key`；GET 默认公开，可用 `TRENDRADAR_REQUIRE_READ_KEY=1` 收紧。
+- 密钥只放 `/etc/trendradar/web.env` 和 `/etc/trendradar/backup.env`，权限为 `root:root 0600`。
+
+## 运行单元
+
+| 单元 | 职责 | 写权限 |
+|---|---|---|
+| `trendradar-web.service` | FastAPI、SPA、情感任务状态 | 仅 `output/web` |
+| `trendradar-scheduler.service` | 完整采集/AI/报告/推送管线 | `output` |
+| `trendradar-crawl.service` | 消费 `web.db` 中的轻量抓取任务 | `output` |
+| `trendradar-scheduler.timer` | 每 15 或 30 分钟启动固定 scheduler unit | 无独立写入 |
+| `trendradar-mcp.service` | 可选 MCP，loopback only | 由 systemd 沙箱约束 |
+| `trendradar-backup.timer` | 每日 SQLite 一致性快照 + restic 上传 | `output/web/backup-status.json` |
+| `trendradar-restore-check.timer` | 每月恢复、校验清单、SQLite 完整性和表计数 | 临时目录 |
+
+Web 只能通过 polkit `start --no-block` 启动 `trendradar-scheduler.service` 或 `trendradar-crawl.service`，不能拼接或启动任意命令。timer 和手动按钮启动同一个 unit，由 systemd 去重。
+
+## 安装
+
+前提：Ubuntu 22.04+、WSL systemd 已开启、Python 3.12/uv/openssl/curl 可用，项目 checkout 位于 WSL ext4（推荐 `/opt/trendradar`）。
+
+```ini
+# /etc/wsl.conf
+[boot]
+systemd=true
+```
+
+在 Windows 终端执行 `wsl.exe --shutdown`，重开 WSL 后：
 
 ```bash
-# 0. WSL 启用 systemd（一次性）：/etc/wsl.conf
-#    [boot]
-#    systemd=true
-#    然后 Windows 侧 wsl.exe --shutdown 重开
-
-# 1. 克隆 + 安装
-sudo mkdir -p /opt && sudo git clone <repo-url> /opt/trendradar
+sudo git clone <repo-url> /opt/trendradar
 cd /opt/trendradar
-sudo bash deploy/wsl/install.sh                 # 加 --with-mcp 装 MCP 单元
+sudo bash deploy/wsl/install.sh --project-root /opt/trendradar --run-user "$USER" --timer 15
 
-# 2. 公网发布（cloudflared）
-#    参考 cloudflared-config.example.yml：apt 装 cloudflared →
-#    tunnel create → 写 /etc/cloudflared/config.yml → enable --now cloudflared
+# 可选 MCP
+sudo bash deploy/wsl/install.sh --project-root /opt/trendradar --run-user "$USER" --timer 15 --with-mcp
+
+# checkout 已由管理员更新后，幂等刷新依赖、unit 和服务
+sudo bash deploy/wsl/install.sh --project-root /opt/trendradar --run-user "$USER" --timer 15 --upgrade
 ```
 
-安装脚本会自动生成 API key 到 `/etc/trendradar/web.env`（root:600），
-查看：`sudo cat /etc/trendradar/web.env`。前端调 POST 端点时带
-`X-API-Key` 头。
+`--target` 是 `--project-root` 的兼容别名。安装器拒绝 root 作为运行用户，验证用户存在，创建 `output/news|rss|html|txt|web|meta` 并设置运行用户所有权。systemd 的 `ProtectSystem=strict` 使代码和虚拟环境对服务进程只读。
 
-## 冒烟测试
+首次安装会生成管理员 Key。用 `sudoedit /etc/trendradar/web.env` 填入新轮换的 `AI_API_KEY`；不要把该文件复制回仓库。WSL 默认写入 `LOCAL_RETENTION_DAYS=90`。
+
+## macOS 本地开发，数据留在 WSL
+
+这正是推荐方式，不需要在 macOS 再部署完整后端或复制数据库：
+
+1. Windows OpenSSH Server 仅允许 Private 网络配置文件和受信任局域网来源；不要在路由器做端口转发。
+2. 先在 Windows 上确认 `http://127.0.0.1:8080/api/system/status` 可访问。
+3. macOS 建立隧道：
+
+   ```bash
+   ssh -N -L 8080:127.0.0.1:8080 <windows-user>@<windows-host>
+   ```
+
+4. macOS checkout 通过 Git 分支与 WSL checkout 同步，然后启动 Vite：
+
+   ```bash
+   cd web_server/frontend
+   VITE_API_PROXY_TARGET=http://127.0.0.1:8080 npm run dev
+   ```
+
+Vite 默认代理目标就是 `http://127.0.0.1:8080`。后端不启用 CORS，也不绑定 `0.0.0.0`。如果还需 MCP，另开 `-L 3333:127.0.0.1:3333` 隧道。
+
+## Cloudflare R2 加密备份
+
+安装 `restic`，创建专用 R2 bucket/最小权限凭据，然后编辑：
 
 ```bash
-# 本地夹具模式（样例库映射为今天，隔离目录，跑完检查不误建库）
+sudoedit /etc/trendradar/backup.env
+sudo install -m 0600 -o root -g root /dev/null /etc/trendradar/restic-password
+sudoedit /etc/trendradar/restic-password
+sudo systemctl enable --now trendradar-backup.timer trendradar-restore-check.timer
+```
+
+`backup.env` 示例：
+
+```dotenv
+RESTIC_REPOSITORY=s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>
+RESTIC_PASSWORD_FILE=/etc/trendradar/restic-password
+AWS_ACCESS_KEY_ID=<r2-access-key>
+AWS_SECRET_ACCESS_KEY=<r2-secret-key>
+AWS_DEFAULT_REGION=auto
+```
+
+restic 密码必须另存密码管理器；丢失后备份不可恢复。`backup.sh` 先用 SQLite backup API 复制每个数据库，再加入报告、脱敏配置和 SHA-256 清单；不会 tar 活数据库。保留策略是 14 日、8 周、12 月。月度恢复会运行 `restic check`、清单校验、每库 `PRAGMA integrity_check` 和关键表计数。
+
+手动演练：
+
+```bash
+sudo systemctl start trendradar-backup.service
+sudo journalctl -u trendradar-backup.service -n 100 --no-pager
+sudo systemctl start trendradar-restore-check.service
+sudo journalctl -u trendradar-restore-check.service -n 100 --no-pager
+```
+
+## 验证
+
+```bash
+# 无需真实数据的本地 fixture：24/24
 bash deploy/wsl/smoke_api.sh --fixture
 
-# 实机模式（当天已跑过管线后）
+# WSL 活服务
 bash deploy/wsl/smoke_api.sh http://127.0.0.1:8080
 
-# 经域名（P0 验收要求）+ prod docs 检查
-SMOKE_CHECK_PROD=1 bash deploy/wsl/smoke_api.sh https://你的域名
+# 单元与监听面
+systemctl is-active trendradar-web trendradar-scheduler.timer
+ss -lntp | grep -E ':(8080|3333)'
 ```
 
-## 自愈验证（P0 验收项）
+正式发布前还必须完成：空目录安装、重装、升级、Windows 重启自愈；Web 与管线并发一小时无锁错误；局域网扫描不到 8080/3333；随机 R2 快照在断开原数据后可查询；连续运行 7 天无锁库、服务重启或备份失败。
 
-Windows 侧执行 `wsl.exe --shutdown`，等 30 秒后重开 WSL：
-`systemctl is-active trendradar-web trendradar-scheduler.timer` 应全部
-active，公网域名应恢复可访问。
-
-## 与设计文档的偏差回填（design/07）
-
-- 409（运行中再触发）契约码复用 `RATE_LIMITED`（03 §4 无 409 专属码）
-- RSS 缺库返回 200 空列表而非 404（工具层 MCP 语义，前端空态卡等效）
-- `/api/news/search` 用 `SearchTools.search_news_unified`（03 所写
-  `search_news_by_keyword` 不存在，unified 为超集）
+取得域名后只把 Web 8080 接入 Tunnel，并完成 WAF、默认 60 rpm、analytics 10 rpm、生产关闭 docs、手机 4G 和外部端口扫描，再发布 `web-v0.4`。Docker 仍是旧静态报告模式，本轮不升级也不删除。

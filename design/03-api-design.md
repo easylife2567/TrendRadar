@@ -23,8 +23,8 @@
 - `platforms=zhihu,weibo` 逗号分隔
 - 分页统一 `limit`（默认/上限见各端点）+ `offset`
 
-**执行模型**：所有端点为同步 `def`（FastAPI 自动入线程池），
-内部直调 tools 层同步方法--与 MCP server 的 `asyncio.to_thread` 等价。
+**执行模型**：查询端点通过 FastAPI 线程池或 `asyncio.to_thread` 调 tools 层；
+完整管线、轻量抓取和 AI 调用使用 `web.db` 持久化异步任务。
 
 **缓存**：GET 端点默认走 `CacheService`（进程内 TTL）。
 缓存键含全部查询参数；TTL 按端点分级（下表）。
@@ -40,18 +40,20 @@
 | 端点 | 方法 | 映射的现有实现 | 缓存 | 认证 |
 |---|---|---|---|---|
 | `/api/system/status` | GET | `SystemManagementTools.get_system_status` | 10s | - |
-| `/api/system/dates` | GET | `StorageSyncTools.list_available_dates(source="local")` | 60s | - |
+| `/api/system/dates` | GET | `DataQueryTools.get_available_dates(db_type)` | 60s | - |
 | `/api/system/schedule` | GET | 读 `config.yaml` 的 `schedule` 段 + 最近 `crawl_records` 推算下次运行 | 30s | - |
 | `/api/system/health/sources` | GET | 当日库 `crawl_source_status` 表（今日各源成功/失败） | 60s | - |
 | `/api/crawl/trigger` | POST | `SystemManagementTools.trigger_crawl`（轻量抓取，可 `save_to_local`） | 无 | 🔑 |
-| `/api/pipeline/run` | POST | `systemd-run --unit=trendradar-manual-<ts> python -m trendradar`（完整管线，异步） | 无 | 🔑 |
+| `/api/pipeline/run` | POST | 启动固定 `trendradar-scheduler.service`（完整管线） | 无 | 🔑 |
+| `/api/system/jobs/{task_id}` | GET | 查询 pipeline/crawl 持久化任务 | 无 | - |
 
-`/api/pipeline/run` 返回 202 + 系统页轮询 `/api/system/status` 观察进度。
+两种触发均返回 `202 + task_id`，重复运行返回 `409 ALREADY_RUNNING`；系统页
+轮询 `/api/system/jobs/{task_id}`，`/api/system/status` 同时给出 scheduler、
+最近结果、数据新鲜度和备份状态。
 **注意**：两者语义不同必须分开--`trigger_crawl` 只拉数据（
 [mcp_server/tools/system.py:201](../mcp_server/tools/system.py#L201)），
 `pipeline/run` 才含 AI 分析与推送。实现上后者的启动命令经
-`subprocess` + systemd transient unit（见 05 §3.4），
-避免与 timer 并发执行（管线自身有 `already_executed` 判重，双跑安全但浪费）。
+固定 systemd unit（见 05 §3.4）；timer 与按钮启动同一 unit，由 systemd 去重。
 
 ### 2.2 热榜与历史 · `web_server/api/news.py`
 
@@ -59,9 +61,9 @@
 |---|---|---|---|
 | `/api/news/latest` | GET | `DataQueryTools.get_latest_news(platforms, limit, include_url)` | 60s |
 | `/api/news/date/{date}` | GET | `DataQueryTools.get_news_by_date(date, platforms, limit)` | 5m |
-| `/api/news/search` | GET | `DataQueryTools.search_news_by_keyword(keyword, platforms, date_range, limit)` | 5m |
+| `/api/news/search` | GET | `SearchTools.search_news_unified(query, platforms, date_range, limit)` | 5m |
 | `/api/topics/trending` | GET | `DataQueryTools.get_trending_topics(top_n, mode, extract_mode)` | 120s |
-| `/api/news/item/{date}/{id}/rank-history` | GET | 当日库 `rank_history` 表直查（**例外**：此查询 tools 层没有，需下沉到 `DataQueryTools` 新方法，遵守 D1） | 5m |
+| `/api/news/item/{date}/{id}/rank-history` | GET | `DataQueryTools.get_rank_history(date, id)` | 5m |
 
 ### 2.3 高级分析 · `web_server/api/topics.py`
 
@@ -83,14 +85,16 @@
 | 端点 | 方法 | 说明 | 认证 |
 |---|---|---|---|
 | `/api/analytics/sentiment/prompt` | GET | `AnalyticsTools.analyze_sentiment(...)` 生成提示词（**不执行**，供高级用户取用） | - |
-| `/api/analytics/sentiment/run` | POST | 提示词 -> `ai_runner` -> litellm -> 落库 -> 返回结果 | 🔑 |
+| `/api/analytics/sentiment/run` | POST | 提示词 -> `ai_runner`/现有 `AIClient` -> 异步落库 | 🔑 |
+| `/api/analytics/sentiment/tasks/{task_id}` | GET | 查询 queued/running/succeeded/failed、时间与脱敏错误 | - |
 | `/api/analytics/sentiment/results` | GET | 查询历史情感分析结果（库表，按 topic/日期过滤） | - |
 
 `run` 请求体：`{ topic?, platforms?, range?|start?+end?, limit? }`。
 护栏（D7）：`Semaphore(1)` 串行；`(topic, range, prompt_hash)` 缓存 6h；
-每日上限默认 50 次（`TRENDRADAR_SENTIMENT_DAILY_LIMIT`）。返回 429 附
-`Retry-After`。执行耗时数秒到数十秒--前端按异步任务处理（提交后轮询
-results 或 SSE，v1 用轮询即可）。
+每日上限默认 50 次（`TRENDRADAR_SENTIMENT_DAILY_LIMIT`）。缓存命中返回
+`200 + result`，新调用返回 `202 + task_id`；轮询任务端点用普通 60/min 桶，
+实际 AI 启动仍受 analytics 10/min、`Semaphore(1)` 和日限额约束。服务启动时
+中断任务标记为 `SERVICE_RESTARTED`，允许安全重试。
 
 ### 2.5 RSS · `web_server/api/rss.py`
 
@@ -104,8 +108,9 @@ results 或 SSE，v1 用轮询即可）。
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/reports` | GET | 列出 `output/` 下已生成报告（日期、类型、大小） |
+| `/api/reports` | GET | 列出统一 `output_root/html` 下的报告（支持 limit/offset） |
 | `/api/reports/{date}/html` | GET | 返回当日 HTML 报告原文（`Content-Type: text/html`，iframe 嵌入用） |
+| `/api/reports/{date}/download` | GET | 以 attachment 下载选定报告 |
 
 **安全约束**：路径穿越防护（date 参数严格 `^\d{4}-\d{2}-\d{2}$`，
 `Path.resolve()` 后必须仍在 `output/` 下）；只暴露白名单扩展名
@@ -120,7 +125,7 @@ results 或 SSE，v1 用轮询即可）。
 
 ```
 请求 -> CORS(默认关闭，同源部署无需)
-      -> 限流中间件（令牌桶：IP 级 60 req/min；/api/analytics/* 更严）
+      -> 限流中间件（IP 级 60 req/min；analytics 10/min；任务轮询仍 60/min）
       -> API Key 中间件：
            🔑 端点：必须 X-API-Key，恒定时间比较
            读端点：TRENDRADAR_REQUIRE_READ_KEY=1 时才强制（默认关，见 06）
@@ -136,10 +141,12 @@ API Key 来源：`web_server` 启动时读环境变量 `TRENDRADAR_API_KEY`
 |---|---|---|
 | `BAD_REQUEST` | 400 | 参数校验失败 |
 | `UNAUTHORIZED` | 401 | 缺/错 API Key |
+| `ALREADY_RUNNING` | 409 | 同类系统任务已 queued/running |
 | `RATE_LIMITED` | 429 | 限流/每日上限 |
+| `SERVICE_RESTARTED` | 任务错误 | 服务重启中断，可安全重试 |
 | `DATE_NOT_FOUND` | 404 | 查询日期无库文件 |
 | `NOT_FOUND` | 404 | 资源不存在 |
-| `AI_EXECUTION_FAILED` | 502 | litellm 调用失败（透传原因摘要，不透 key） |
+| `AI_EXECUTION_FAILED` | 502 | AI 调用/JSON 契约失败（仅返回脱敏摘要） |
 | `INTERNAL_ERROR` | 500 | 兜底 |
 
 ## 5. OpenAPI
@@ -147,11 +154,10 @@ API Key 来源：`web_server` 启动时读环境变量 `TRENDRADAR_API_KEY`
 FastAPI 自动生成 `/docs`（Swagger UI）。**对外发布时关闭**：
 `TRENDRADAR_ENV=prod` 时 `docs_url=None`，仅本地调试可见（见 06 §5）。
 
-## 6. 新增存储：`ai_sentiment_results` 表
+## 6. 新增存储：`output/web/web.db`
 
-情感分析结果需要可回看（US-5），在**当日 news 库**追加（不建独立库，
-与按日分库一致；由 web 进程写入--这是 D5「Web 只读」的唯一例外，
-表的写入路径收敛在 `ai_runner` 一处，其余端点仍严格只读）：
+Web 自有库保存情感结果、异步 AI 任务和系统操作任务。news/rss 日库对 Web
+保持严格只读：
 
 ```sql
 CREATE TABLE IF NOT EXISTS ai_sentiment_results (
@@ -163,18 +169,14 @@ CREATE TABLE IF NOT EXISTS ai_sentiment_results (
     prompt_hash TEXT NOT NULL,                 -- 提示词指纹，判重
     result_json TEXT NOT NULL,                 -- AI 输出（正/负/中比例+代表标题+摘要）
     model TEXT NOT NULL,                       -- 使用的模型标识
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    created_at TEXT NOT NULL,
     UNIQUE(topic, date_start, date_end, platforms, prompt_hash)
 );
 ```
 
-写入用独立连接、`BEGIN IMMEDIATE`、失败即弃（缓存层仍会命中），
-保证不阻塞管线主写入。
-
-> **存储域归属标注（02-D5 修正案）**：本表是"工作台数据域"的过渡形态
-> （Track A 阶段的唯一写例外）。Track B 落地 `workbench.db` 时，
-> 此表**迁移**到独立库（web 层提供一次性迁移：读旧表 -> 写新库 ->
-> 旧表停写）。接口语义不变，前端无感。
+同库 `jobs` 表记录 UUID、kind、status、payload/result、脱敏错误和各时间戳。
+启动迁移会以 `mode=ro` 扫描旧 news 日库中的 `ai_sentiment_results` 并
+`INSERT OR IGNORE` 到 `web.db`；迁移幂等，旧表保留但停止写入。
 
 ## 7. 配置：`config.yaml` 新增 `web` 段
 
@@ -187,6 +189,10 @@ web:
   cache_ttl_overrides:     # 可选，覆盖默认 TTL（秒）
     "/api/topics/trending": 120
 ```
+
+精确数据路径优先由 `TRENDRADAR_OUTPUT_ROOT` 指定；其次读取
+`storage.local.data_dir`，最后为 `<project>/output`。旧 `TRENDRADAR_DATA_ROOT`
+和 `web.data_root` 仅兼容一个版本。
 
 与现有配置风格一致（顶层小写段）。API Key **不**放这里（见 §3）。
 

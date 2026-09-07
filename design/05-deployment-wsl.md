@@ -1,232 +1,108 @@
-# 05 · WSL 工作站部署方案
+# 05 · Track A WSL 工作站部署方案
 
-> 上游文档：[02-architecture.md](02-architecture.md) · 配套：[06-security.md](06-security.md)
-> 产出物：`deploy/wsl/` 目录（安装脚本、systemd 单元、cloudflared 配置模板、文档）
+> 上游：[02-architecture.md](02-architecture.md) · 操作手册：[../deploy/wsl/README.md](../deploy/wsl/README.md)
+> 状态：代码侧完成，真实 WSL/R2/稳定性验收中（2026-09-07）。
 
-## 0. 前提与定位
+## 1. 边界与目录
 
-- WSL 发行版：Ubuntu 22.04+（systemd 支持）
-- Windows 11 22H2+（WSL 0.67+）或已验证 systemd 可用的版本
-- 已有托管在 Cloudflare 的域名（项目官网 `sandev.cc` 同账号即可）
-- **定位**：工作室级可用性（~99%），非产品级 SLA。迁移 VPS 的路径见 §8
+WSL Ubuntu 22.04+ 开启 systemd。后端 checkout、Python 虚拟环境和所有活数据位于 WSL ext4；macOS checkout 只用于开发并通过 Git 同步。活 SQLite 永不经 `\\wsl$`、SMB 或 sshfs 打开。
 
-## 1. WSL 基础配置
+```text
+/opt/trendradar/                 root 管理的 checkout
+├── .venv/                       服务进程只读
+├── config/                      非敏感配置
+└── output/                      TRENDRADAR_OUTPUT_ROOT
+    ├── news/  rss/              仅 scheduler/crawl 写
+    ├── html/  txt/  meta/       管线产物
+    └── web/web.db               Web 状态、情感、任务
 
-### 1.1 启用 systemd
-
-`/etc/wsl.conf`：
-
-```ini
-[boot]
-systemd=true
-
-[automount]
-options = "metadata"   # 让 Windows 挂载卷支持 Linux 权限位（可选）
-
-# 不设 vmIdleTimeout 的情况下，常驻的 cloudflared 进程会让 VM 保持存活
+/etc/trendradar/web.env          API/AI Key，root:600
+/etc/trendradar/backup.env       R2/restic 凭据，root:600
+/etc/trendradar/restic-password  备份密码，root:600 + 密码管理器副本
 ```
 
-改后 `wsl.exe --shutdown` 重启生效。
+唯一输出路径优先级：`TRENDRADAR_OUTPUT_ROOT` -> `storage.local.data_dir` -> `<project>/output`。WSL 固定 `LOCAL_RETENTION_DAYS=90`，按配置时区的完整自然日清理。
 
-### 1.2 防止 WSL 空闲关机
+## 2. systemd 拓扑
 
-cloudflared 常驻进程本身就阻止了 VM 空闲回收（微软的 idle 判定基于
-无进程活动）。若仍观察到被回收，在 Windows 侧加开机任务
-`wsl.exe -d <distro> --exec /bin/true`（见 §6）。
-
-### 1.3 网络模式
-
-**不需要改**。所有服务只绑 `127.0.0.1`，唯一出口是 cloudflared 的
-出站 443。WSL2 默认 NAT 模式下 IP 漂移、端口转发等问题全部无关紧要--
-这是选择隧道方案的最大红利。（若你想局域网直连访问，把 web 的
-`host` 配置改 `0.0.0.0` 并用 mirrored 网络模式，见 `config.yaml` web 段，
-但默认不这么做。）
-
-## 2. 目录与环境
-
-约定部署路径 `/opt/trendradar`（git clone 或 rsync）：
-
-```bash
-/opt/trendradar                # 仓库
-├── .venv/                      # uv sync 产物
-├── config/config.yaml          # 生产配置（不入库，单独备份）
-└── output/                     # 数据（含历史 db，备份对象）
-```
-
-Python 环境：`uv sync`（项目已是 uv 管理，[uv.lock](../uv.lock) 锁定版本）。
-Node 仅前端开发需要，部署侧不需要（dist 已入库，D4）。
-
-## 3. systemd 单元（模板放 `deploy/wsl/`，安装脚本渲染）
-
-### 3.1 `trendradar-web.service`
-
-```ini
-[Unit]
-Description=TrendRadar Web Server
-After=network.target
-
-[Service]
-Type=simple
-User=%i                          # 或渲染为实际用户
-WorkingDirectory=/opt/trendradar
-ExecStart=/opt/trendradar/.venv/bin/python -m web_server --host 127.0.0.1 --port 8080
-Restart=always
-RestartSec=5
-Environment=TRENDRADAR_API_KEY=__SET_ME__
-Environment=TRENDRADAR_ENV=prod
-
-# 加固（06 §3 详述）
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/opt/trendradar/output   # 仅情感结果表需要有限写入
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### 3.2 `trendradar-scheduler.timer` + `.service`
-
-```ini
-# trendradar-scheduler.service
-[Unit]
-Description=TrendRadar pipeline run (one-shot)
-
-[Service]
-Type=oneshot
-User=%i
-WorkingDirectory=/opt/trendradar
-ExecStart=/opt/trendradar/.venv/bin/python -m trendradar
-# 管线自身的 schedule/already_executed 决定本次是否实际工作（D6）
-```
-
-```ini
-# trendradar-scheduler.timer
-[Unit]
-Description=Trigger TrendRadar pipeline every 15 minutes
-
-[Timer]
-OnCalendar=*:0/15
-RandomizedDelaySec=120           # 避开整点，对上游 newsnow 友好
-Persistent=true                  # 错过的补跑一次
-
-[Install]
-WantedBy=timers.target
-```
-
-> 周期建议 15 分钟（粒度更细的 `rank_history`），保守可用 30 分钟
-> （与 Docker 默认一致）。管线在非活跃时段空转退出，成本可忽略。
-
-### 3.3 `cloudflared.service`
-
-优先用官方包管理器安装（apt 源），配置放 `/etc/cloudflared/config.yml`
-（内容见 02-D8），token 模式或 config 模式皆可：
-
-```ini
-# /etc/systemd/system/cloudflared.service
-[Unit]
-Description=cloudflared tunnel agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=notify
-ExecStart=/usr/bin/cloudflared --config /etc/cloudflared/config.yml tunnel run
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
-
-### 3.4 手动管线触发（供 `/api/pipeline/run` 使用）
-
-Web 服务用户有权限执行：
-
-```bash
-systemd-run --unit=trendradar-manual-$(date +%s) \
-  --property=After=trendradar-web.service \
-  /opt/trendradar/.venv/bin/python -m trendradar
-```
-
-transient unit 的好处：journal 里有完整日志、与 timer 语义一致、
-Web 进程不用 fork 长命子进程。需要 Web 服务用户可访问 system bus
-（把该用户加入 `systemd-journal` 组并配置 polkit 规则，安装脚本处理；
-若环境受限，降级为 `subprocess.Popen` + nohup 日志文件方案）。
-
-### 3.5 `trendradar-mcp.service`（可选）
-
-```ini
-ExecStart=/opt/trendradar/.venv/bin/python -m mcp_server.server \
-          --transport http --host 127.0.0.1 --port 3333
-```
-
-注意：现有 [start-http.sh](../start-http.sh) 绑 `0.0.0.0`，
-systemd 部署改为 `127.0.0.1`，对外统一走隧道（06 §2）。
-
-## 4. 安装脚本 `deploy/wsl/install.sh`
-
-```
-用法: install.sh [--target /opt/trendradar] [--timer 15|30] [--with-mcp]
-步骤:
- 1. 前置检查    systemd 可用 / uv 存在 / 端口 8080、3333 空闲
- 2. 环境搭建    uv sync（若 .venv 不存在）
- 3. 单元渲染    模板 __PLACEHOLDER__ 替换 -> /etc/systemd/system/
- 4. API Key     无则 openssl rand -hex 32 生成，写入
-                /etc/trendradar/web.env (root:600)，unit 引用
-                EnvironmentFile=
- 5. cloudflared  检测未安装则提示（或 apt 安装）；校验 config.yml 存在
- 6. 启用服务    daemon-reload; enable --now web scheduler.timer cloudflared
- 7. 自检        curl 127.0.0.1:8080/api/system/status 应 200；
-                systemctl is-active 三个单元；打印外网访问指引
-升级: install.sh --upgrade  -> git pull && uv sync && restart web
-```
-
-另附 `deploy/wsl/uninstall.sh` 与 `deploy/wsl/README.md`（人肉步骤文档）。
-
-## 5. Windows 侧配合
-
-| 事项 | 做法 |
-|---|---|
-| 开机自启 WSL | 任务计划程序：登录时运行 `wsl.exe -d <distro> --exec /bin/sh -c "systemctl is-active cloudflared"`（拉起 VM 即触发 systemd 全家桶） |
-| 禁止休眠 | 电源计划设置不休眠（工作站定位；或用 `powercfg`） |
-| Windows 更新 | 保持「自动重启」开启亦可--systemd `Restart=always` + timer `Persistent=true` 保证重启后自愈 |
-| 可选：休眠唤醒后网络自愈 | cloudflared 自带指数退避重连，通常无需干预 |
-
-## 6. 备份与数据留存
-
-- **备份对象**：`output/`（按日 db，唯一不可再生资产）+ `config/`
-- **方案**（按需择一，脚本 `deploy/wsl/backup.sh` + systemd timer 每日）：
-  1. rsync 到 NAS / 另一台机器
-  2. rclone 到对象存储（项目已有 boto3 依赖与 remote storage 概念）
-  3. 最简：tar 滚动副本到 Windows 盘（`/mnt/d/backups/`）
-- **保留策略**：`StorageManager` 默认 0=无限制，保持；
-  若配置了天数，为监测中心建议 ≥ 90 天
-- db 文件小（单日几 MB），长期留存成本可忽略
-
-## 7. 可用性预期（诚实声明）
-
-| 事件 | 概率影响 | 恢复 |
+| 单元 | 类型 | 作用 |
 |---|---|---|
-| WSL/Windows 崩溃重启 | 数分钟不可用 | systemd 全家桶自启 |
-| Windows 月度更新 | 最长约 20 分钟 | 同上 |
-| 家庭断网/断电 | 直到恢复 | cloudflared 自动重连 |
-| 计划外长停机 | 未知 | timer `Persistent` 补跑一次管线 |
+| `trendradar-web.service` | simple | `127.0.0.1:8080`，仅允许写 `output/web` |
+| `trendradar-scheduler.service` | oneshot | 消费/创建 pipeline job，执行完整管线 |
+| `trendradar-crawl.service` | oneshot | 消费 crawl job，执行轻量抓取 |
+| `trendradar-scheduler.timer` | timer | 15/30 分钟启动 scheduler 固定 unit |
+| `trendradar-mcp.service` | optional simple | `127.0.0.1:3333`，只经 loopback/SSH |
+| `trendradar-backup.timer` | daily | 一致性快照 + restic R2 |
+| `trendradar-restore-check.timer` | monthly | 恢复、校验清单、integrity/table counts |
 
-**结论**：个人与小团队使用完全够；对外承诺 SLA 前请先迁移（§8）。
+Web 调度器只允许执行：
 
-## 8. 迁移到 VPS 的路径（未来）
+```text
+systemctl start --no-block trendradar-scheduler.service
+systemctl start --no-block trendradar-crawl.service
+```
 
-全部组件是标准 Linux 服务：`rsync /opt/trendradar` + 安装脚本在
-任何 Ubuntu VPS 上原样跑通；cloudflared 配置原样可用（隧道指向改新机，
-或直接 VPS 公网 + Caddy/Nginx TLS）。**本设计不为 WSL 引入任何
-专有耦合**，这是把它当"工作站验证产品形态"的正确姿势。
+polkit 规则同时约束运行用户、verb 和 unit 名称。禁止 transient `systemd-run`。timer 与手动按钮共享 unit，systemd 自然去重；本地非 systemd 开发环境使用同一个 `web_server.job_worker` 的受限子进程降级。
 
-## 9. 验收清单（Phase 0 完成定义）
+## 3. 安装器契约
 
-- [ ] `wsl.conf` systemd 生效：`systemctl` 可用
-- [ ] `uv sync` 成功，`python -m trendradar` 手动跑通一轮
-- [ ] 三个单元 `systemctl is-active` 均 active
-- [ ] `wsl.exe --shutdown` 后从 Windows 侧触发自启，服务全家恢复
-- [ ] 公网域名 HTTPS 打开占位页；`/mcp` 路由到 MCP（若启用）
-- [ ] 手机 4G 网络可访问（验证非局域网假象）
+```text
+sudo deploy/wsl/install.sh \
+  [--project-root PATH | --target PATH] \
+  --run-user USER \
+  [--timer 15|30] [--with-mcp] [--upgrade]
+```
+
+安装器必须：拒绝 root 运行用户并验证用户存在；创建所有 output 子目录及 ownership；执行 locked `uv sync`；幂等保留现有 Key；渲染固定 unit 和窄 polkit；重复安装/升级时重启 Web 并刷新 timer；未配置 R2 时保持备份 timer 禁用。代码与 `.venv` 通过 `ProtectSystem=strict` 对服务进程只读。
+
+## 4. macOS 远程开发
+
+Windows OpenSSH 仅允许 Private 网络和受信任 LAN 来源，不做路由器端口转发。macOS：
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 <windows-user>@<windows-host>
+cd web_server/frontend
+VITE_API_PROXY_TARGET=http://127.0.0.1:8080 npm run dev
+```
+
+Vite 默认值即为 loopback 8080。后端不启用 CORS，不绑定 `0.0.0.0`。MCP 若启用，单独转发 3333。
+
+## 5. Cloudflare 发布策略
+
+当前没有域名，Web/MCP 均保持 loopback。取得域名并完成发布门禁后，仅发布 Web：
+
+```yaml
+ingress:
+  - hostname: radar.example.com
+    service: http://127.0.0.1:8080
+  - service: http_status:404
+```
+
+MCP 没有 ingress。公网 GET 保持公开，所有写方法由 API Key 保护；边缘设置默认 60 rpm、analytics 10 rpm，生产关闭 docs，完成手机 4G 和外部端口扫描后才发布。
+
+## 6. R2/restic 一致性备份
+
+目标固定为 Cloudflare R2。`create_snapshot.py` 对每个 `.db` 使用 SQLite backup API，并加入报告、脱敏配置和 SHA-256 manifest。restic 加密上传后执行：
+
+```text
+keep-daily 14
+keep-weekly 8
+keep-monthly 12
+```
+
+禁止直接 tar 活数据库。月度演练先 `restic check --read-data-subset=5%`，再恢复最新快照到临时目录，验证 manifest 的大小/哈希、每个数据库 `PRAGMA integrity_check` 和每张关键表可计数。
+
+## 7. 验收门禁
+
+- 空目录 clone + 首装、重装、`--upgrade`、15/30 timer、手动任务均通过。
+- Windows/WSL 重启后 Web、timer、可选 MCP 自愈。
+- macOS 只经 SSH 隧道完成全部页面/API；局域网扫描不到 8080/3333。
+- Web 无 news/rss 写权限，管线与查询并发一小时无锁错误，90 天保留生效。
+- R2 随机快照在断开原数据后可恢复并查询。
+- 连续 7 天无锁库、服务异常重启和备份失败后，才从 `web-v0.4-rc1` 推进正式版。
+
+上述项目依赖真实 Windows/WSL/R2，macOS 代码测试不能替代，也不得标记为已通过。
+
+## 8. Docker 定位
+
+现有 Docker `webserver` 仍是旧静态报告服务，不包含本轮 FastAPI Track A；本轮不升级、不删除。Track B、桌面发行版和纯视觉完善均进入后续 backlog。

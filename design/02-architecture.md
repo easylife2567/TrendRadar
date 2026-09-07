@@ -6,31 +6,28 @@
 
 ```
                          ┌─────────────────────────────┐
-                         │        Cloudflare 边缘        │
-                         │  DNS · TLS · WAF · 限流       │
-                         │  （可选）Zero Trust Access    │
+                         │ macOS: editor · Vite · browser│
                          └──────────────┬──────────────┘
-                                        │ 出站隧道（cloudflared 主动连接）
+                                        │ SSH local forward /api
                  ┌──────────────────────┴──────────────────────┐
                  │            WSL 工作站（Ubuntu）               │
                  │                                              │
-                 │  ┌────────────┐    ┌────────────────────┐   │
-                 │  │ cloudflared │───▶│ trendradar-web     │   │
-                 │  │  .service  │    │ 127.0.0.1:8080     │   │
-                 │  └────────────┘    │  ASGI (FastAPI)    │   │
-                 │         │          │  ├ /api/*  只读API  │   │
-                 │         │          │  └ /      静态前端  │   │
-                 │         │          └─────────┬──────────┘   │
-                 │         │                    │ import       │
+                 │                    ┌────────────────────┐   │
+                 │                    │ trendradar-web     │   │
+                 │                    │ 127.0.0.1:8080     │   │
+                 │                    │  ├ GET 查询/SPA     │   │
+                 │                    │  └ 写 web/web.db    │   │
+                 │                    └─────────┬──────────┘   │
+                 │                              │ import       │
                  │         │          ┌─────────▼──────────┐   │
-                 │         └─────────▶│ trendradar-mcp      │   │
-                 │       /mcp 路径    │ 127.0.0.1:3333      │   │
+                 │                    │ trendradar-mcp      │   │
+                 │     loopback/SSH   │ 127.0.0.1:3333      │   │
                  │                    │ （现有 FastMCP）     │   │
                  │                    └────────────────────┘   │
                  │                                              │
                  │  ┌─────────────────────────────────────────┐ │
-                 │  │ trendradar-scheduler.timer               │ │
-                 │  │  每 15~30 分钟 oneshot:                  │ │
+                 │  │ fixed scheduler/crawl systemd units       │ │
+                 │  │  timer 与手动 API 启动同一固定 unit        │ │
                  │  │  python -m trendradar（现有完整管线）      │ │
                  │  │  采集→AI分析→报告→推送→落库               │ │
                  │  └───────────────────────┬─────────────────┘ │
@@ -38,12 +35,13 @@
                                             │ 写入
                                             ▼
                               output/news/{date}.db  output/rss/{date}.db
+                              output/web/web.db
                                             ▲
                                             │ 只读（mode=ro）
                               trendradar-web / mcp_server 共同消费
 ```
 
-## 2. 八项关键技术决策
+## 2. 九项关键技术决策
 
 ### D1 · Web 层是薄壳，业务逻辑全部复用 MCP 工具层 ⭐ 本设计的第一原则
 
@@ -90,7 +88,7 @@ web_server/
 与现有 `trendradar-mcp` 入口对称。
 
 **理由**：生命周期不同（web 常驻高频、MCP 按需）；故障域隔离；
-且现有 MCP 入口零改动。MCP 与 Web 在域名层由隧道统一（见 D8）。
+且现有 MCP 入口零改动。网络暴露策略由 D8 分离：Web 可发布，MCP 仅 SSH。
 
 ### D3 · 框架：FastAPI
 
@@ -122,8 +120,9 @@ pydantic 校验挡住脏参数；生态成熟。备选方案纯 Starlette（零�
 
 | 存储域 | 内容 | 归属 | Web 进程权限 |
 |---|---|---|---|
-| **新闻数据域** | `output/news|rss/{date}.db` | 管线（scheduler 进程） | **严格只读**：一切连接 `file:...?mode=ro` |
-| **工作台数据域** | `output/workbench/workbench.db`（Track B） | 工作台引擎 | 读写（经工作台服务层） |
+| **新闻数据域** | `output/news|rss/{date}.db` | scheduler/crawl oneshot | **严格只读**：一切 Web 查询使用 `file:...?mode=ro` |
+| **Web 状态域** | `output/web/web.db` | Web + 固定 worker | 读写；情感结果、AI/系统任务状态 |
+| **工作台数据域** | `output/workbench/workbench.db`（Track B） | 工作台引擎 | 本轮不实现 |
 
 **理由**：
 - 根除 Web 层锁库导致管线写入失败的可能
@@ -132,19 +131,19 @@ pydantic 校验挡住脏参数；生态成熟。备选方案纯 Starlette（零�
   （任务状态/勾选/产物索引）。若维持"Web 一律只读"的旧表述，届时必然
   被打破并污染新闻库。域分离让两个原则各自成立：
   新闻库的只读性永不妥协，工作台的写入有自己的家。
-- 情感结果表 `ai_sentiment_results`（03 §6）按此修正归类为
-  "工作台数据域的前身"，写在当日 news 库是过渡做法，Track B 落地时
-  迁往独立库（迁移成本已在 03 标注）
+- 情感结果表 `ai_sentiment_results` 已迁入 `web.db`。启动时幂等读取旧 news
+  日库并复制，旧表保留但停止写入；新建 news 库不再创建该表。
 
-**注意**：现有 `ParserService._read_from_sqlite` 用普通
-`sqlite3.connect(path)` 打开--Phase 1 需给 `web_server` 侧加一个
-只读连接开关（优先改 `ParserService` 增加 `readonly=True` 参数，
-属于共享层小增强，符合 D1 的下沉原则）
+`ParserService(readonly=True)` 已使用 SQLite `mode=ro`；systemd 将 Web 的
+`ReadWritePaths` 收窄到 `output/web`。活 SQLite 不允许经 `\\wsl$`、SMB、
+sshfs 或其他网络挂载由 macOS 直接访问。
 
 ### D6 · 调度：systemd timer 拉起现有管线，不写守护进程
 
-**决策**：`trendradar-scheduler.timer` 定期（默认 `*:0/15`，可配）
-oneshot 执行 `python -m trendradar`。
+**决策**：`trendradar-scheduler.timer` 定期（15/30 分钟可配）启动固定的
+`trendradar-scheduler.service`；手动 API 也只启动这个 unit。
+`trendradar-crawl.service` 消费 `web.db` 中的轻量任务。Web 只能经窄 polkit
+规则对这两个固定 unit 执行 `start --no-block`，不使用任意 `systemd-run`。
 
 **理由**：调度器（[trendradar/core/scheduler.py](../trendradar/core/scheduler.py)）
 本就是"每次运行解析当前时段 + `already_executed` 幂等判重"的被动触发设计；
@@ -161,8 +160,8 @@ AI 提示词**，但把执行留给调用方。MCP 场景下由 AI 客户端自�
 **决策**：新增 `web_server/ai_runner.py`：
 拿到 `analyze_sentiment()` 生成的提示词 -> 调 `trendradar/ai/client.py`
 （litellm，读 `config.yaml` 的 `ai:` 段，与管线 AI 同一套配置与 key）->
-结果 JSON（`json-repair` 兜底解析）-> 写入当日库新表 `ai_sentiment_results`
-（表结构见 03 §6）-> 返回前端。
+结果 JSON（`json-repair` 兜底解析并要求顶层对象）-> 写入
+`output/web/web.db` 的 `ai_sentiment_results` -> 更新持久化任务 -> 前端轮询。
 
 **护栏**：进程级 `asyncio.Semaphore(1)` 串行化；结果按
 `(topic, date_range, prompt_hash)` 缓存（复用 `CacheService`，TTL 6h）+
@@ -171,9 +170,10 @@ AI 提示词**，但把执行留给调用方。MCP 场景下由 AI 客户端自�
 **为什么放 web_server 而不下沉**：它是对 tools 层产物的"编排"而非新查询逻辑；
 若未来 MCP 也要执行 AI 分析，再下沉为共享服务（D1 的例外条款）。
 
-### D8 · 对外发布：Cloudflare Tunnel，一个域名两条路由
+### D8 · 对外发布：Web 可进 Cloudflare Tunnel，MCP 永远仅 loopback/SSH
 
-**决策**：`cloudflared` 以 systemd 服务常驻，配置路径路由：
+**决策**：域名和安全验收前不开放公网。未来 `cloudflared` 只把 Web 8080
+发布到一个域名；MCP 3333 不设置 ingress：
 
 ```yaml
 # /etc/cloudflared/config.yml（示意）
@@ -181,48 +181,32 @@ tunnel: <tunnel-id>
 credentials-file: /etc/cloudflared/<tunnel-id>.json
 ingress:
   - hostname: trendradar.<你的域名>
-    path: ^/mcp.*$                    # MCP 端点保持原路径
-    service: http://127.0.0.1:3333
-  - hostname: trendradar.<你的域名>
-    service: http://127.0.0.1:8080    # 其余全部 -> Web
+    service: http://127.0.0.1:8080
   - service: http_status:404
 ```
 
 **理由**：
-- 家宽 CGNAT 下唯一现实解；零开端口、自动 TLS、免费
+- 家宽 CGNAT 下无需端口转发；零入站端口、自动 TLS
 - 项目已在 CF 生态（Pages 静态站），域名复用同一账号
 - WSL 的 NAT 网络/IP 漂移问题被彻底绕开（隧道从内向外发起）
-- 绑定 `127.0.0.1`：服务不对局域网暴露，唯一入口是隧道（见 06）
+- Web/MCP 均绑定 `127.0.0.1`；开发经 Windows OpenSSH 私有局域网隧道访问
+- MCP 不具备公网认证面，本轮明确禁止公网路由
 
 **备选与否决**：frp（需自备公网 VPS，多养一台机器）；
 Tailscale（优秀但只解决"自己访问"，不解决"对外发布"）；
 公网 IP + 端口转发（家宽普遍不满足前提）。
 
-### D9 · 一份产品三种形态：App 可单进程内嵌（Track B 声明，Track A 立即遵守）
+### D9 · 运行边界与唯一 output root（Track A 已落地，桌面版延期）
 
-**背景**：桌面 Release 版（[09-release-packaging.md](09-release-packaging.md)）
-要求"下载即用"--一个进程同时干 Web 服务 + 管线调度 + 工作台引擎，
-不能依赖 systemd/uvicorn 常驻假设。
+**决策**：所有数据消费者解析同一个精确 `output_root`，优先级为：
+`TRENDRADAR_OUTPUT_ROOT` -> `storage.local.data_dir` -> `<project>/output`。
+`TRENDRADAR_DATA_ROOT` 与 `web.data_root` 仅兼容一个版本，按“包含 output 的
+目录”解释并发出弃用提示。Web、MCP、管线、状态、报告、日志和备份都使用
+这一根路径。
 
-**决策**（对 Phase 1 代码立即生效，成本≈0；将来返工成本高）：
-1. App 以**工厂函数**构造：`create_app(mode: "local"|"server")`，
-   模式决定是否挂载 setup 向导路由等信任相关的差异件
-2. **调度器实现为线程组件**（可被本机模式拉起），systemd timer 只是
-   工作站模式的"外部扳机"（D6 不变：管线本体仍是被动触发的
-   `python -m trendradar`，单进程模式下由内部线程周期调用同一入口）
-3. **数据根目录可配置**：`output/` 等路径解析集中到 config 层，
-   桌面版落 OS 用户数据目录（09 §5），工作站版落 `/opt/trendradar`
-4. **工作台预留**：`workbench/` 顶层包（Track B 排期时创建），
-   遵守与 web_server 相同的薄壳原则：业务逻辑沉在 workbench 引擎层，
-   Web 只是挂载其路由与页面
-
-**理由**：Web 优先（SPA + API）的架构红利正在于此--桌面版 =
-"本机跑一个只绑 127.0.0.1 的 Web 服务 + 一个壳"。壳可以是默认浏览器
-（Jupyter 模式，最简）、pywebview 独立窗口，将来也可升级为 Electron 壳--
-因为**壳只是"指向 localhost 的窗口 + 进程保姆"，打包后的 Python 单进程
-（sidecar）才是本体，且三种壳通用**（详见 09 §2.1 壳策略阶梯）。
-唯一要防的是 Phase 1~4 代码里长出 systemd/
-路径硬编码的隐性耦合，故现在立此存照。
+macOS 与 WSL checkout 通过 Git 同步，但后端 checkout 与活数据留在 WSL ext4。
+`create_app(mode)` 继续保留本地/服务模式边界；Track B、单进程桌面调度和桌面
+打包属于后续 backlog，本轮不以未实现的内部线程作为架构前提。
 
 ## 3. 请求流与数据流
 
@@ -234,7 +218,7 @@ systemd timer → python -m trendradar → DataFetcher(热榜+RSS)
 
 **读路径（新增）**：
 ```
-浏览器 → CF 边缘 → tunnel → trendradar-web
+浏览器 → SSH 隧道（未来可选 CF Web Tunnel）→ trendradar-web
   → FastAPI 路由（def 端点，线程池）→ mcp_server/tools/*（Dict 返回）
   → ParserService（mode=ro 连接）→ output/{type}/{date}.db
   → JSON 响应（CacheService TTL 缓存热点查询）
@@ -244,7 +228,7 @@ systemd timer → python -m trendradar → DataFetcher(热榜+RSS)
 ```
 POST /api/analytics/sentiment/run
   → analyze_sentiment() 生成提示词 → ai_runner 调 trendradar/ai/client
-  → json-repair 解析 → 落库 ai_sentiment_results → 响应
+  → 202 + task_id → json-repair 解析 → web.db 落库/更新任务 → GET 轮询
 ```
 
 ## 4. 失败与降级行为
@@ -266,9 +250,8 @@ TrendRadar/
 ├── web_server/          # ★ 新增：Web API + 静态前端
 │   ├── frontend/        #   Vue 3 + Vite 源码（开发时）
 │   └── static/          #   构建产物（提交 git，部署侧免 Node）
-├── workbench/           # ★ Track B 预留：工作台引擎（任务模型/文档生成/自有存储）
 ├── deploy/wsl/          # ★ 新增：安装脚本 + systemd 单元 + cloudflared 配置模板
 ├── config/              # 配置（不动；新增 web 段见 03 §7）
-├── output/              # 数据（保留策略调为长期；Track B 追加 workbench/ 子域）
+├── output/              # 唯一数据根：news/rss/html/txt/web
 └── design/              # 本设计文档
 ```

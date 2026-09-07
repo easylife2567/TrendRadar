@@ -1,7 +1,8 @@
 # 06 · 安全设计
 
 > 上游文档：[02-architecture.md](02-architecture.md) · [05-deployment-wsl.md](05-deployment-wsl.md)
-> 背景：把一台家用 WSL 工作站的服务发布到公网。默认姿态：**不信任公网**。
+> 背景：先以 loopback/SSH 运行 WSL 工作站，域名到位后仅发布 Web。
+> 默认姿态：**不信任公网**。
 
 ## 1. 信任边界
 
@@ -15,22 +16,21 @@
 [可信] WSL 内部：所有服务仅监听 127.0.0.1
    │
    ├── trendradar-web  :8080   ← 唯一面向公网的应用
-   ├── trendradar-mcp  :3333   ← 仅 /mcp 路径经隧道可达
+   ├── trendradar-mcp  :3333   ← 仅 loopback/SSH，永不设公网 ingress
    └── scheduler               ← 不触网
 [敏感] config/（AI key、推送 token）、output/（数据）、web.env（API key）
 ```
 
-关键结构保证：**攻击面收敛为 web 进程一个**；MCP 只暴露标准 /mcp 端点
-（FastMCP 自身协议层）；scheduler 与配置完全不触网。
+关键结构保证：**未来公网攻击面收敛为 web 进程一个**；MCP 不对公网发布，
+scheduler 与配置完全不触网。
 
 ## 2. 网络层
 
-1. **零入站端口**：WSL/Windows 不开任何端口转发；唯一通道是
-   cloudflared 出站连接。Windows 防火墙保持默认（拒绝入站）
+1. **零公网入站端口**：Windows OpenSSH 只允许 Private 网络和受信任 LAN；
+   不做路由器端口转发。未来公网流量仅走 cloudflared 出站连接
 2. **服务绑定 127.0.0.1**：web/mcp 均如此（05 §3 已把 MCP 从
-   `start-http.sh` 的 `0.0.0.0` 收紧）。局域网直连是显式 opt-in
-   （config `web.host: 0.0.0.0`），文档注明风险
-3. **Cloudflare 侧**：
+   `start-http.sh` 的 `0.0.0.0` 收紧），不提供局域网直连 opt-in
+3. **Cloudflare 侧（取得域名后）**：
    - DNS 记录开代理（橙云），源站 IP 永不暴露（本来就无公网 IP）
    - WAF 托管规则默认集 + 速率限制规则（见 §4）
    - Bot Fight Mode 开启
@@ -67,6 +67,9 @@ API Key 管理：
   systemd `EnvironmentFile=` 注入，**不进** config.yaml / git
 - 校验：恒定时间比较（`hmac.compare_digest`）
 - 轮换：改 env 重启即可；设计上允许多 key（v2 再做）
+- 管理 UI 按用户选择把 Key 长期保存在 localStorage，并提供显式清除按钮；
+  报告经带 Header 的 fetch 转 Blob URL，在无 `allow-same-origin` 的 sandbox
+  iframe 中预览，不能读取父页面 localStorage
 
 ### 3.2 授权矩阵
 
@@ -89,17 +92,18 @@ API Key 管理：
 ### 3.4 进程加固（systemd，05 §3.1 已含）
 
 `NoNewPrivileges` / `ProtectSystem=strict` /
-`ReadWritePaths=output`（仅情感结果表）/ `PrivateTmp`。
+Web 使用 `ReadWritePaths=output/web`；scheduler/crawl 才能写完整 output；
+另有窄 polkit 仅允许启动两个固定 unit。所有服务启用 `PrivateTmp`。
 运行用户非 root，无 sudo。
 
 ## 4. 限流与滥用防护
 
 | 位置 | 规则 |
 |---|---|
-| CF 边缘 | 单 IP 60 req/min（可再按路径细分）；`/api/analytics/*` 10 req/min |
+| CF 边缘 | 单 IP 60 req/min；`/api/analytics/*` 10 req/min（域名后启用） |
 | 应用令牌桶 | 与 CF 冗余的进程内限流（防直接打源站的可能路径） |
 | AI 端点 | `Semaphore(1)` 串行 + 每日 50 次上限 + 结果缓存 6h（03 §2.4） |
-| 管线触发 | 并发去重：运行中再触发返回 409 + 当前 unit 名 |
+| 管线触发 | 并发去重：运行中再触发 409 + task_id；只能启动固定 unit |
 
 ## 5. 信息暴露最小化
 

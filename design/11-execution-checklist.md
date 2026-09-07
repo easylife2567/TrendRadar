@@ -3,6 +3,8 @@
 > 依据 07（阶段计划）+ 实施计划（web-v0.x 多会话执行版）。
 > 每步完成回填：日期、commit、验证口径。偏差统一记入 07 对应 Phase 的
 > 「实际偏差回填」小节。
+>
+> 当前状态：**P1–P3 主功能完成，部署与验收推进中**（2026-09-07）。
 
 ## Phase 0+1 · P1 代码侧（本机 macOS）——已完成 ✅
 
@@ -11,8 +13,8 @@
 | 0 | 工程准备：fastapi/uvicorn 依赖、.gitignore、config web 段、uv lock | ✅ | `f7d7743d`；uv lock 解析通过（fastmcp 2.12.5 × fastapi starlette 0.48 兼容） |
 | 1 | web_server 骨架：settings/errors/envelope/cache/ratelimit/auth/logging_mw/app/__main__ + 占位路由 + hatchling packages | ✅ | `f7d7743d`；`create_app("local"/"server")`、三中间件顺序 AccessLog→RateLimit→Auth |
 | 2 | 共享层增强：ParserService readonly + get_rank_history/get_source_health/get_keyword_hit_series/get_last_crawl_time、DataService 透传、get_next_schedule_run 三态、tools_registry | ✅ | `ae8f2e8e`；真实样例库 10/10（rank 11 点、健康度 22 次采集、21 小时桶）；缺库永不误建 |
-| 3 | 认证接线：POST 一律 fail-closed、GET 受 TRENDRADAR_REQUIRE_READ_KEY 控制、双保险依赖 | ✅ | `f7d7743d` 内；401/401/200 实测（注意 env 名无 WEB：`TRENDRADAR_REQUIRE_READ_KEY`） |
-| 4 | 只读路由 + 缓存：system/news/topics/rss 19 端点、TTL 分级、白名单投影 | ✅ | `dc10e878`；TestClient fixture 29/29；`TRENDRADAR_DATA_ROOT` 隔离验证 |
+| 3 | 认证接线：POST/PUT/PATCH/DELETE 一律 fail-closed、GET 可选 Key、路由双保险 | ✅ | 未知写方法也先鉴权；401/401/200 自动化覆盖 |
+| 4 | 只读路由 + 缓存：system/news/topics/rss 端点、TTL 分级、白名单投影 | ✅ | `TRENDRADAR_OUTPUT_ROOT` 隔离；旧变量仅兼容并告警 |
 | 5 | 写路径与文件服务：reports 三重防护、crawl trigger 409、pipeline/run 202/409、限流桶生效 | ✅ | `3a4d846b`；429 实测 analytics 第 11 次 + Retry-After |
 | 6 | 自测与部署包：deploy/wsl 全套（3 单元模板+install/uninstall/backup/smoke+README）、prod 关 docs、tag web-v0.1 | ✅ | `7fd21c46`；smoke --fixture 24/24 全绿；prod /docs /redoc 404；MCP 回归 8 实例构造正常 |
 | — | 补提交：DataQueryTools 三系统查询包装（Step 2 遗漏） | ✅ | `4e74b1ca` |
@@ -24,13 +26,14 @@
 - [ ] `/etc/wsl.conf` 启 systemd（`[boot] systemd=true`）→ `wsl.exe --shutdown` 重开
 - [ ] clone 至 /opt/trendradar → `uv sync --locked`
 - [ ] 手动 `python -m trendradar` 跑通一轮（产出今日库）
-- [ ] `sudo bash deploy/wsl/install.sh`（可加 `--with-mcp`）→ 自检全绿
-- [ ] cloudflared：apt 装 → `tunnel create` → `/etc/cloudflared/config.yml`（参考 deploy/wsl/cloudflared-config.example.yml）→ enable --now
-- [ ] 公网域名 HTTPS 打开 `/` 占位 + 手机 4G 再验（排除局域网假象）
+- [ ] `sudo bash deploy/wsl/install.sh --run-user <user>` 首装、重装、`--upgrade` 全绿
+- [ ] macOS 经 Windows OpenSSH `-L 8080:127.0.0.1:8080` 完成页面/API 流程
+- [ ] 域名取得后，cloudflared ingress 仅指向 Web 8080；MCP 不发布
 - [ ] 破坏性自愈：`wsl.exe --shutdown` 等 30s 重开 → 三单元 is-active 全 active、域名恢复
-- [ ] 实机 smoke 两遍：`bash deploy/wsl/smoke_api.sh http://127.0.0.1:8080` + `SMOKE_CHECK_PROD=1 bash deploy/wsl/smoke_api.sh https://<域名>`
+- [ ] 实机 smoke；域名取得后再补 `SMOKE_CHECK_PROD=1` 公网 smoke
 - [ ] Windows 任务计划 + 电源设置（防睡眠）
-- [ ] 备份演练：`bash deploy/wsl/backup.sh` → 实际恢复验证一次
+- [ ] R2/restic 随机快照恢复：manifest、integrity_check、关键表计数全绿
+- [ ] Web/管线并发 1 小时无锁库；连续 7 天无服务重启/备份失败
 
 ## Phase 2 · P2 MVP 前端（Step 8）——代码侧已完成 ✅
 
@@ -48,7 +51,7 @@
 | static/ 入库 + catch-all | ✅ | mount /assets + catch-all 在 API 路由后；**白名单 fallback**（拒 `..` 段，仅 8 前端路由+根路径回 index.html，其余 JSON 404——防穿越探测被吞成 200） |
 | 回归 | ✅ | smoke --fixture 24/24 全绿（穿越用例加 --path-as-is）；/ /dashboard /system 200、规范化穿越 404、未知路径 404 |
 
-浏览器侧手测（无法本机自动化，留给实机）：亮暗/中英全页切换、主题切换图表重建、手机 4G 首屏 <3s、三个真实任务。
+浏览器自动化：Playwright desktop/mobile 已覆盖首屏、Key 清除、安全报告预览和移动导航；手机 4G <3s 与真实数据任务留到公网实机。
 
 **tag `web-v0.2` @ `11d96c78`**（P2 代码侧完成点）
 
@@ -57,10 +60,10 @@
 | 项 | 状态 | 验证口径 |
 |---|---|---|
 | ai_runner | ✅ | 复用 `_load_ai_config` 键转换 + AIClient；run_json JSON contract + json_repair 兜底；每日 50 上限（TRENDRADAR_SENTIMENT_DAILY_LIMIT 可调） |
-| api/sentiment 三端点 | ✅ | prompt/run/results；Semaphore(1) 串行 + 快路径双重检查（同参并发只跑一次 AI）；429+Retry-After（ApiError 扩展 headers） |
-| SentimentStore 唯一写路径 | ✅ | BEGIN IMMEDIATE + INSERT OR IGNORE；schema.sql 追加 ai_sentiment_results（UNIQUE 五元组判重）；落库锚定 date_end 当日库 |
+| api/sentiment 四端点 | ✅ | prompt/run/tasks/results；缓存 200、新任务 202；Semaphore(1)、10/min、每日 50；重启中断可重试 |
+| SentimentStore 唯一写路径 | ✅ | `output/web/web.db`；旧 news 表幂等迁移并停止写入 |
 | 话题追踪页 | ✅ | TopicView：热度面积图+markLine 峰值+生命周期四指标+平台环形+相关标题；URL 同步 /topics/:keyword 直链 |
-| 情感分析页 | ✅ | SentimentView：run 长超时 180s、环形（语义色）+平台堆叠+代表标题+AiBadge+历史回看 |
+| 情感分析页 | ✅ | SentimentView：异步轮询任务、环形（语义色）+平台堆叠+代表标题+AiBadge+历史回看 |
 | 对比页 | ✅ | CompareView：时期对比三型（电梯数/升降榜/平台活跃柱）+新增消失关键词+平台关注度 |
 | 系统页 | ✅ | SystemView：schedule 三态（disabled/timeline_unavailable/正常倒计时含跨日）+status/dates+手动抓取/管线（🔑+confirm 二次确认+409 提示）+源灯板 |
 | 仪表盘 predict | ✅ | 真实数据卡（趋势统计口径标注，**不挂 AI 徽标**——07 偏差#6） |
@@ -74,13 +77,15 @@
 
 ## Phase 4 · P4 产品化（Step 10，按价值插空）
 
-- [ ] Cloudflare Access
-- [ ] 备份 timer 化
-- [ ] i18n 收尾 + README 部署章节
+- [ ] 公网域名、WAF/限流、4G 与端口扫描（当前无域名，暂停）
+- [x] R2/restic 一致性备份 + 每日/月度 timer（实机恢复待验）
+- [x] WSL/macOS SSH/R2 部署文档
+- [x] pytest/coverage/Ruff + ESLint/Vitest/Playwright + 顺序 CI
 - [ ] SSE（纯 ASGI 中间件已兼容）
 - [ ] 多 key / 审计
-- [ ] dist 一致性 CI + smoke 进 GitHub Actions
+- [x] dist 一致性 + fixture smoke 24/24 进 GitHub Actions
 
-## 待用户决策 / 汇报
+## 用户侧必做
 
-- **docker/.env 被 git 追踪且含真实密钥**——建议 `git rm --cached docker/.env` + 轮换密钥 + .gitignore 补条目；因涉及历史改写与用户资产，未擅动，待确认。
+- [ ] 在 AI 供应商后台确认旧 Key 已吊销/轮换；当前树与索引已清理，但代码无法替用户撤销供应商凭据
+- [ ] restic 密码保存到密码管理器；R2 凭据只放 `/etc/trendradar/backup.env`

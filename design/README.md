@@ -1,6 +1,6 @@
 # TrendRadar Web 舆情监测中心 — 设计文档
 
-> 状态：**设计已定稿（2026-08-26 用户确认），待实施** · 创建日期：2026-08-26
+> 状态：**P1–P3 主功能完成，Track A 部署与验收推进中** · 更新日期：2026-09-07
 > 目标：把 TrendRadar 从「推送工具」升级为「AI 舆情监测中心」产品，
 > 以 WSL 工作站作为常驻服务节点，通过 Cloudflare Tunnel 对外发布。
 >
@@ -14,7 +14,8 @@
 **现状**：后端能力已经齐备——多平台热榜 + RSS 采集、AI 分析/翻译/筛选、
 10+ 推送渠道、按日 SQLite 历史库（含排名变化、标题改动、源健康度），
 且 `mcp_server/` 里已经沉淀了一整套查询与分析工具层。
-**缺口**：没有任何 Web 层消费这些数据；调度是被动触发式，无常驻服务。
+**当前缺口**：代码侧 Web/API/UI/固定任务/备份已落地；真实 WSL 新装、
+Windows 重启、R2 恢复、1 小时并发和 7 天稳定性仍待实机验收。
 
 **核心结论**：Web 层应当是**薄壳**——新建 `web_server` 包对外提供只读
 REST API + 前端页面，业务逻辑**全部复用** `mcp_server/tools/` 与
@@ -23,17 +24,17 @@ REST API + 前端页面，业务逻辑**全部复用** `mcp_server/tools/` 与
 **部署形态**：
 
 ```
-互联网用户
-   │ HTTPS
-   ▼
-Cloudflare 边缘（域名 / WAF / 限流 / 可选 Access 认证）
-   │ Cloudflare Tunnel（出站隧道，零开端口，穿 CGNAT）
+macOS（代码编辑 + Vite + 浏览器）
+   │ SSH 本地转发 /api
    ▼
 WSL 工作站（Ubuntu + systemd）
-   ├── cloudflared.service        隧道客户端
    ├── trendradar-web.service     Web API + 前端（127.0.0.1:8080）
    ├── trendradar-mcp.service     MCP Server（127.0.0.1:3333，可选）
-   └── trendradar-scheduler.timer 定期拉起 python -m trendradar 完整管线
+   ├── scheduler/crawl 固定单元  写 news/rss，Web 只写 web.db
+   └── backup/restore-check timer SQLite 快照 → 加密 restic → R2
+
+未来取得域名并完成安全门禁后，仅把 Web 8080 接入 Cloudflare Tunnel；
+MCP 永远不设公网 ingress。
 ```
 
 ## 文档索引
@@ -41,7 +42,7 @@ WSL 工作站（Ubuntu + systemd）
 | 文档 | 内容 | 关心什么读它 |
 |---|---|---|
 | [01-goals.md](01-goals.md) | 产品定位、用户故事、非目标、路线图 | 想知道"做什么、不做什么" |
-| [02-architecture.md](02-architecture.md) | 总体架构、八项关键技术决策、数据流 | 想知道"系统怎么搭、为什么这么搭" |
+| [02-architecture.md](02-architecture.md) | 总体架构、九项关键技术决策、数据流 | 想知道"系统怎么搭、为什么这么搭" |
 | [03-api-design.md](03-api-design.md) | REST API 契约、与现有工具层的映射 | 想写后端 / 对接前端 |
 | [04-frontend-design.md](04-frontend-design.md) | 信息架构、八个页面、图表与组件设计 | 想写前端 |
 | [05-deployment-wsl.md](05-deployment-wsl.md) | WSL 工作站部署：systemd、cloudflared、安装脚本 | 想把服务跑起来 |
@@ -55,11 +56,11 @@ WSL 工作站（Ubuntu + systemd）
 
 | 阶段 | 内容 | 验收标志 |
 |---|---|---|
-| Phase 0 | WSL 地基：systemd、uv 环境、隧道、占位页 | 公网域名能打开页面 |
-| Phase 1 | 只读 API 薄壳（复用 tools 层） | 核心查询端点可用，带 API key |
-| Phase 2 | MVP 前端：仪表盘/热榜/搜索/历史 | 日常看热点不再依赖推送 |
-| Phase 3 | 监测中心能力：话题追踪/情感/对比/预测 | "舆情监测"名副其实 |
-| Phase 4 | 产品化：认证完善、告警订阅、i18n、备份 | 可以给外人用 |
+| Phase 0 | WSL 地基、systemd、SSH/隧道 | 代码完成，实机验收中 |
+| Phase 1 | 只读 API 薄壳（复用 tools 层） | ✅ 核心端点、鉴权、任务状态 |
+| Phase 2 | MVP 前端：仪表盘/热榜/搜索/历史 | ✅ 核心页面与安全报告预览 |
+| Phase 3 | 监测中心：话题/情感/对比/预测 | ✅ 主功能完成 |
+| Phase 4 | 产品化：测试、R2 备份、发布门禁 | 代码完成，WSL/R2/7 天验收中 |
 | Phase 5 🅱 | 工作台 MVP：国际日报跑通全流程 | 实验室日报零手工搜集 |
 | Phase 6 🅱 | Release 发行版：桌面打包 + 首启向导 | 实验室同学下载即用 |
 

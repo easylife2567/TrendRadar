@@ -2,6 +2,11 @@
 
 > 上游文档：全部前置。原则：每阶段结束都是一个**可独立验收的可用状态**，
 > 随时可停在某阶段而不留半成品。
+>
+> **2026-09-07 状态**：P1–P3 主功能完成；P0/P4 的代码侧安装、固定任务、
+> R2/restic、测试和 CI 已完成，正在推进真实 WSL/R2 与 7 天验收。公网发布
+> 因无域名暂停，MCP 已改为 loopback/SSH only。早期偏差记录保留审计意义，
+> 但以 02/03/05 当前契约为准。
 
 ## 总览
 
@@ -21,7 +26,8 @@
 
 ## Phase 0 · WSL 地基（05 文档为施工图）
 
-**目标**：公网域名 HTTPS 打得开一个占位页；隧道通；自愈通。
+**目标**：空白 WSL 安装、loopback 服务、macOS SSH 隧道和重启自愈通过；
+域名到位后再执行公网门禁。
 
 任务：
 1. WSL：`/etc/wsl.conf` 启用 systemd，重启验证 `systemctl` 可用
@@ -29,9 +35,8 @@
    `python -m trendradar` 跑通一轮（配置从现网复制）
 3. `deploy/wsl/` 脚手架：`trendradar-scheduler.{service,timer}` 模板
    + `install.sh` 雏形（渲染/enable/自检）
-4. cloudflared 安装 + 域名 DNS + tunnel config（02-D8 的 ingress）
-5. `trendradar-mcp.service`（127.0.0.1:3333）enable（可选但建议，
-   验证路径路由）
+4. 无域名阶段不启用 cloudflared；未来 ingress 只指向 Web 8080
+5. `trendradar-mcp.service`（127.0.0.1:3333）可选，始终只经 loopback/SSH
 6. 占位页：最简 `web_server`（见 P1 任务 1 提前做骨架）返回
    "TrendRadar Web is alive" + `/api/system/status` 透传
 7. Windows 侧：任务计划自启 + 电源设置（05 §5）
@@ -60,9 +65,9 @@
    - `SystemManagementTools.get_next_schedule_run()`
 4. 路由模块：`system.py` / `news.py` / `topics.py` / `rss.py`
    （03 §2.1–2.3、2.5 全端点），`CacheService` 接线（TTL 分级）
-5. `reports.py` 文件服务（路径穿越三重防护，06 §8 验证）
-6. 限流中间件 + `/api/pipeline/run`（systemd-run transient unit，
-   降级路径 Popen）+ `/api/crawl/trigger`
+5. `reports.py` 文件服务（路径穿越三重防护、安全 Blob 预览与下载）
+6. 限流中间件 + `/api/pipeline/run` + `/api/crawl/trigger`；工作站只启动
+   两个固定 systemd unit，本地开发降级为固定 worker Popen
 7. 生产开关：`TRENDRADAR_ENV=prod` 关 `/docs`
 8. 手测脚本 `deploy/wsl/smoke_api.sh`：逐端点 curl 断言（信封/缓存
    标志/401/404/429）
@@ -163,8 +168,9 @@
 6. **predict 预测卡不挂 AI 徽标**：`predict_trending_topics` 为纯统计线性趋势
    （非 LLM 产出），按 10 §9 可信度协议「抓取事实无 AI 徽标」处理，卡片注明
    统计口径；07 原文写「AI 徽标」系当时误记。
-7. **情感 run 为同步长请求**（180s 前端超时）而非轮询：AI 调用数十秒级，
-   v1 单进程串行（Semaphore）下轮询无额外收益，POST 直接返回结果。
+7. **情感 run 已改为持久化异步任务**：缓存命中 200；新调用 202 + UUID，
+   前端轮询 `/api/analytics/sentiment/tasks/{task_id}`；重启中断标记
+   `SERVICE_RESTARTED`。
 8. **体积复核**：P3 加回 Pie+MarkLine 后 TrendChart chunk gzip 175.5KB
    （+12KB），首屏 index 47.6KB 不变；前端总量超 04 §6 预算如实记录。
 
@@ -198,15 +204,16 @@
 
 ## Phase 4 · 产品化（持续，按需插空）
 
-候选任务（按价值排序，做之前逐项再评估）：
-1. **Cloudflare Access 接入**（06 §3.1 推荐路径）+ 部署文档对外发布
-2. **备份自动化**：`backup.sh` + timer（05 §6），验证可恢复
-3. **i18n 收尾 + README 部署章节**：WSL 形态进主 README/官网文档
+当前状态：
+1. **公网发布**：⏸ 等待域名；只发布 Web，MCP 不发布
+2. **备份自动化**：✅ SQLite snapshot + restic/R2 + daily/monthly timer；实机恢复待验
+3. **WSL/SSH 文档**：✅ macOS 开发、固定 unit、90 天留存和 R2 手册已同步
 4. **通知订阅管理**：Web 上管理推送渠道与关注词（**注意**：触碰
    config 写路径，需先过 06 的安全评审，v1 明确不做）
 5. **SSE 实时刷新**替代轮询（管线落库后推送事件）
 6. **多 API key / 操作审计日志**（journal 之外的结构化记录）
-7. **dist 一致性 CI**（04 §7）+ 冒烟测试进 GitHub Actions
+7. **质量 CI**：✅ 密钥扫描 → Python → 前端 → dist → 24/24 smoke →
+   Playwright desktop/mobile
 
 ---
 
@@ -220,7 +227,7 @@
 ### Phase 5 · 工作台 MVP（目标：国际日报零手工搜集）
 
 1. `workbench/` 引擎包：任务模板/实例模型 + 状态机 + `workbench.db` 迁移
-   （含 `ai_sentiment_results` 从当日 news 库迁出，03 §6 标注项）
+   （Track A 的 `web.db` 与未来工作台库保持存储域分离）
 2. 文档生成栈：python-docx + openpyxl + PDF 渲染器（按打包验证定
    WeasyPrint/fpdf2）+ Noto Sans SC 内嵌
 3. 国际日报模板与 prompt；候选池组装（RSS international 分组 +
