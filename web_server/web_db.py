@@ -249,15 +249,22 @@ class WebDatabase:
                 (json.dumps(result or {}, ensure_ascii=False), now, now, task_id),
             )
 
-    def fail(self, task_id: str, code: str, message: object) -> None:
+    def fail(
+        self,
+        task_id: str,
+        code: str,
+        message: object,
+        result: dict[str, Any] | None = None,
+    ) -> None:
         now = utc_now()
+        result_json = json.dumps(result, ensure_ascii=False) if result is not None else None
         with self.connect() as conn:
             conn.execute(
                 """
-                UPDATE jobs SET status='failed', error_code=?, error_message=?,
+                UPDATE jobs SET status='failed', result_json=?, error_code=?, error_message=?,
                     finished_at=?, updated_at=? WHERE id=?
                 """,
-                (code, redact_error(message), now, now, task_id),
+                (result_json, code, redact_error(message), now, now, task_id),
             )
 
     def get_job(self, task_id: str) -> dict[str, Any] | None:

@@ -1631,6 +1631,7 @@ class NewsAnalyzer:
             print(f"分析流程执行出错: {e}")
             if self.ctx.config.get("DEBUG", False):
                 raise
+            raise SystemExit(1)
         finally:
             # 清理资源（包括过期数据清理和数据库连接关闭）
             self.ctx.cleanup()
@@ -1670,6 +1671,7 @@ def main():
             return
 
         config = load_config()
+        debug_mode = bool(config.get("DEBUG", False))
 
         if args.show_schedule:
             handle_status_commands(config)
@@ -1705,10 +1707,12 @@ def main():
         print("  • config/config.yaml")
         print("  • config/frequency_words.txt")
         print("\n参考项目文档进行正确配置")
+        raise SystemExit(1)
     except Exception as e:
         print(f"❌ 程序运行错误: {e}")
         if debug_mode:
             raise
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

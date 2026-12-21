@@ -7,8 +7,9 @@
 - generate_html_report: 生成 HTML 报告
 """
 
+import errno
 from pathlib import Path
-from typing import Dict, List, Optional, Callable
+from typing import Callable, Dict, List, Optional
 
 
 def prepare_report_data(
@@ -238,9 +239,15 @@ def generate_html_report(
     with open(output_index, "w", encoding="utf-8") as f:
         f.write(html_content)
 
-    # 根目录 index.html（供 GitHub Pages 访问）
+    # 根目录 index.html（供 GitHub Pages 访问；在只读代码目录沙箱下跳过）
     root_index = Path("index.html")
-    with open(root_index, "w", encoding="utf-8") as f:
-        f.write(html_content)
+    try:
+        with open(root_index, "w", encoding="utf-8") as f:
+            f.write(html_content)
+    except OSError as exc:
+        if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM) or isinstance(exc, PermissionError):
+            print(f"[报告] 跳过写入根目录 index.html（目录只读或无写权限: {exc}）")
+        else:
+            raise
 
     return snapshot_file

@@ -37,6 +37,7 @@ id "$RUN_USER" >/dev/null 2>&1 || fail "runtime user does not exist: $RUN_USER"
 [[ -f "$PROJECT_ROOT/pyproject.toml" ]] || fail "pyproject.toml not found below $PROJECT_ROOT"
 command -v uv >/dev/null 2>&1 || fail "uv is required"
 command -v openssl >/dev/null 2>&1 || fail "openssl is required"
+command -v curl >/dev/null 2>&1 || fail "curl is required"
 
 TEMPLATE_DIR="$PROJECT_ROOT/deploy/wsl"
 ENV_DIR="/etc/trendradar"
@@ -142,12 +143,43 @@ else
     echo "Backup timers are installed but disabled until $BACKUP_ENV is configured."
 fi
 
-sleep 2
-systemctl is-active --quiet trendradar-web.service || {
-    journalctl -u trendradar-web.service -n 30 --no-pager
-    fail "trendradar-web.service failed"
+wait_for_web_health() {
+    local url="${1:-http://127.0.0.1:8080/api/system/status}"
+    local timeout="${2:-30}"
+    local interval="${3:-1}"
+    local elapsed=0
+
+    say "Waiting for Web API health check (timeout ${timeout}s)"
+    while (( elapsed < timeout )); do
+        if systemctl is-failed --quiet trendradar-web.service; then
+            journalctl -u trendradar-web.service -n 30 --no-pager || true
+            fail "trendradar-web.service entered failed state; inspect with: journalctl -u trendradar-web.service -n 50 --no-pager"
+        fi
+        if curl -fsS --max-time 2 "$url" >/dev/null 2>&1 && systemctl is-active --quiet trendradar-web.service; then
+            echo "Web API health check passed (${elapsed}s): $url"
+            return 0
+        fi
+        sleep "$interval"
+        elapsed=$((elapsed + interval))
+    done
+
+    if systemctl is-failed --quiet trendradar-web.service; then
+        journalctl -u trendradar-web.service -n 30 --no-pager || true
+        fail "trendradar-web.service entered failed state; inspect with: journalctl -u trendradar-web.service -n 50 --no-pager"
+    fi
+    if curl -fsS --max-time 2 "$url" >/dev/null 2>&1 && systemctl is-active --quiet trendradar-web.service; then
+        echo "Web API health check passed (${elapsed}s): $url"
+        return 0
+    fi
+
+    journalctl -u trendradar-web.service -n 30 --no-pager || true
+    fail "Web API health check timed out after ${timeout}s ($url); inspect logs with: journalctl -u trendradar-web.service -n 50 --no-pager"
 }
-curl -fsS "http://127.0.0.1:8080/api/system/status" >/dev/null || fail "Web API health check failed"
+
+wait_for_web_health \
+    "${WEB_HEALTH_URL:-http://127.0.0.1:8080/api/system/status}" \
+    "${WEB_HEALTH_TIMEOUT:-30}" \
+    "${WEB_HEALTH_INTERVAL:-1}"
 
 say "Installation complete"
 echo "Web and MCP remain bound to loopback. From macOS use:"

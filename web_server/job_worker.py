@@ -11,6 +11,14 @@ from .settings import load_web_settings
 from .web_db import WebDatabase
 
 
+class PipelineExitError(RuntimeError):
+    """Raised when the trendradar pipeline subprocess exits with a non-zero status."""
+
+    def __init__(self, exit_code: int):
+        super().__init__(f"pipeline exited with status {exit_code}")
+        self.exit_code = exit_code
+
+
 def run_pipeline(db: WebDatabase, project_root) -> dict:
     result = subprocess.run(
         [sys.executable, "-m", "trendradar"],
@@ -19,7 +27,7 @@ def run_pipeline(db: WebDatabase, project_root) -> dict:
         check=False,
     )
     if result.returncode:
-        raise RuntimeError(f"pipeline exited with status {result.returncode}")
+        raise PipelineExitError(result.returncode)
     return {"exit_code": 0}
 
 
@@ -59,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
             result = run_crawl(db, settings.project_root, job["payload"])
         db.succeed(job["task_id"], result)
         return 0
+    except PipelineExitError as exc:
+        db.fail(job["task_id"], "OPERATION_FAILED", exc, result={"exit_code": exc.exit_code})
+        return 1
     except Exception as exc:
         db.fail(job["task_id"], "OPERATION_FAILED", exc)
         return 1
