@@ -415,6 +415,15 @@ class NewsAnalyzer:
                 else:
                     print("[AI] 分析完成")
 
+                # 结构化落盘到 $TRENDRADAR_OUTPUT_ROOT/meta/ai_analysis/{YYYY-MM-DD}.json
+                # 落盘失败仅记录 warning，绝不中断主流程或通知推送
+                self._persist_ai_analysis_result(
+                    result=result,
+                    model=str(ai_config.get("MODEL", "")),
+                    report_type=ai_report_type,
+                    schedule=schedule,
+                )
+
                 # 记录 AI 分析
                 if schedule.once_analyze and schedule.period_key:
                     scheduler = self.ctx.create_scheduler()
@@ -439,6 +448,47 @@ class NewsAnalyzer:
             print(f"[AI] 详细错误堆栈:", file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
             return AIAnalysisResult(success=False, error=f"{error_type}: {error_msg}")
+
+    def _persist_ai_analysis_result(
+        self,
+        result: AIAnalysisResult,
+        model: str,
+        report_type: str,
+        schedule: Optional[ResolvedSchedule] = None,
+    ) -> None:
+        """将 AI 深度分析结果结构化原子写入 meta/ai_analysis/{YYYY-MM-DD}.json。失败仅记 warning。"""
+        try:
+            from trendradar.ai.persistence import save_ai_analysis_result
+
+            output_root = os.environ.get("TRENDRADAR_OUTPUT_ROOT", "").strip()
+            if not output_root:
+                try:
+                    output_root = str(self.ctx.get_storage_manager().data_dir)
+                except Exception:
+                    output_root = str(
+                        self.ctx.config.get("STORAGE", {})
+                        .get("LOCAL", {})
+                        .get("DATA_DIR", "output")
+                    )
+
+            date_str = self.ctx.format_date()
+            generated_at = self.ctx.get_time().isoformat(timespec="seconds")
+            period_key = getattr(schedule, "period_key", None) if schedule else None
+            period_name = getattr(schedule, "period_name", None) if schedule else None
+
+            saved_path = save_ai_analysis_result(
+                output_root=output_root,
+                date_str=date_str,
+                result=result,
+                model=model,
+                period_key=period_key,
+                period_name=period_name,
+                report_type=report_type,
+                generated_at=generated_at,
+            )
+            print(f"[AI] 深度分析快照已落盘: {saved_path}")
+        except Exception as e:
+            print(f"[AI] 警告: 深度分析快照落盘失败（不影响主流程与推送）: {e}")
 
     def _load_analysis_data(
         self,

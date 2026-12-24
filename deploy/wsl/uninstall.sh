@@ -12,6 +12,7 @@ systemctl disable --now trendradar-scheduler.timer 2>/dev/null || true
 systemctl disable --now trendradar-backup.timer 2>/dev/null || true
 systemctl disable --now trendradar-restore-check.timer 2>/dev/null || true
 systemctl disable --now trendradar-mcp.service 2>/dev/null || true
+systemctl disable --now trendradar-cloudflared.service 2>/dev/null || true
 
 echo "移除单元文件..."
 rm -f /etc/systemd/system/trendradar-web.service \
@@ -22,7 +23,8 @@ rm -f /etc/systemd/system/trendradar-web.service \
       /etc/systemd/system/trendradar-backup.timer \
       /etc/systemd/system/trendradar-restore-check.service \
       /etc/systemd/system/trendradar-restore-check.timer \
-      /etc/systemd/system/trendradar-mcp.service
+      /etc/systemd/system/trendradar-mcp.service \
+      /etc/systemd/system/trendradar-cloudflared.service
 rm -f /etc/polkit-1/rules.d/50-trendradar.rules
 systemctl daemon-reload
 systemctl reset-failed 2>/dev/null || true

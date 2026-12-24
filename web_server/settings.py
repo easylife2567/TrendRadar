@@ -18,6 +18,8 @@ from pathlib import Path
 
 from mcp_server.services.parser_service import ParserService
 
+VALID_PUBLIC_ACCESS_MODES = ("open", "public_daily")
+
 
 @dataclass
 class WebSettings:
@@ -30,6 +32,8 @@ class WebSettings:
     host: str = "127.0.0.1"
     port: int = 8080
     require_read_key: bool = False
+    public_access_mode: str = "open"     # "open" | "public_daily"（公网公开只读白名单）
+    trust_proxy: bool = False            # 仅本机回环 + 显式开启时信任 CF-Connecting-IP / X-Forwarded-For
     cache_ttl_overrides: dict = field(default_factory=dict)
     output_root_override: Path | None = None  # 精确指向 output 目录
     data_root: Path | None = None        # 旧语义：包含 output/ 的目录，仅兼容一个版本
@@ -89,6 +93,16 @@ def load_web_settings(project_root: Path | str | None = None, mode: str = "serve
         )
         output_root = Path(data_root_cfg).expanduser() / "output"
 
+    raw_public_mode = (
+        os.environ.get("TRENDRADAR_PUBLIC_ACCESS_MODE", "").strip().lower()
+        or str(web_cfg.get("public_access_mode") or "").strip().lower()
+        or "open"
+    )
+    if raw_public_mode not in VALID_PUBLIC_ACCESS_MODES:
+        raise ValueError(
+            f"未知 TRENDRADAR_PUBLIC_ACCESS_MODE: {raw_public_mode!r}（须为 {'|'.join(VALID_PUBLIC_ACCESS_MODES)}）"
+        )
+
     return WebSettings(
         project_root=root,
         mode=mode,
@@ -97,6 +111,8 @@ def load_web_settings(project_root: Path | str | None = None, mode: str = "serve
         host=os.environ.get("TRENDRADAR_WEB_HOST", "").strip() or str(web_cfg.get("host", "127.0.0.1")),
         port=int(os.environ.get("TRENDRADAR_WEB_PORT", "").strip() or web_cfg.get("port", 8080)),
         require_read_key=_env_bool("TRENDRADAR_REQUIRE_READ_KEY", bool(web_cfg.get("require_read_key", False))),
+        public_access_mode=raw_public_mode,
+        trust_proxy=_env_bool("TRENDRADAR_TRUST_PROXY", bool(web_cfg.get("trust_proxy", False))),
         cache_ttl_overrides=dict(web_cfg.get("cache_ttl_overrides") or {}),
         output_root_override=output_root,
         data_root=None,

@@ -17,6 +17,7 @@ import threading
 from typing import Dict
 
 from mcp_server.tools.analytics import AnalyticsTools
+from mcp_server.tools.daily_digest import DailyDigestTools
 from mcp_server.tools.data_query import DataQueryTools
 from mcp_server.tools.search_tools import SearchTools
 from mcp_server.tools.system import SystemManagementTools
@@ -48,6 +49,7 @@ def get_read_tools(project_root: str, output_root: str | None = None) -> Dict:
                 "data_query": DataQueryTools(project_root, readonly=True, output_root=output_root),
                 "analytics": AnalyticsTools(project_root, readonly=True, output_root=output_root),
                 "search": SearchTools(project_root, readonly=True, output_root=output_root),
+                "daily_digest": DailyDigestTools(project_root, readonly=True, output_root=output_root),
             }
         return _read_tools[key]
 

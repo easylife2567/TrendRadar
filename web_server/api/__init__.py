@@ -4,9 +4,10 @@ from fastapi import APIRouter
 
 api_router = APIRouter()
 
-from . import news, reports, rss, sentiment, system, topics  # noqa: E402,F401  isort: skip
+from . import daily, news, reports, rss, sentiment, system, topics  # noqa: E402,F401  isort: skip
 
 api_router.include_router(system.router)
+api_router.include_router(daily.router)
 api_router.include_router(news.router)
 api_router.include_router(topics.router)
 api_router.include_router(rss.router)

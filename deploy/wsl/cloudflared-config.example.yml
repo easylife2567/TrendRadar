@@ -1,11 +1,14 @@
-# cloudflared 隧道配置参考（design/02 D8、design/05 §3.3）
-# 安装位置：/etc/cloudflared/config.yml
+# cloudflared 本地配置文件模式参考（design/02 D8、design/05 §3.3）
+# 推荐优先使用 Dashboard Token 模式（sudo bash deploy/wsl/setup-tunnel.sh），
+# 将 TUNNEL_TOKEN 保存在 /etc/trendradar/cloudflared.env（root:600），无需本文件。
+#
+# 若需自管本地配置文件：安装位置 /etc/cloudflared/config.yml
 # 前置：cloudflared tunnel create <名> 产生的凭证放 /etc/cloudflared/<UUID>.json
 tunnel: <TUNNEL-UUID>
-credentials-file: /etc/cloudflared/<TUNNEL-UUID>.json
+credentials-file: /etc/cloudflared/<UUID>.json
 
 ingress:
-  # 只发布 Web（含 /api 与静态前端）。MCP 永远仅通过 loopback/SSH 使用。
+  # 只发布 Web（含 /api 与静态前端）。MCP（127.0.0.1:3333）永远仅通过 loopback/SSH 使用。
   - hostname: radar.example.com
     service: http://127.0.0.1:8080
   # 兜底：必须放最后

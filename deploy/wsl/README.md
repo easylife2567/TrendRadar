@@ -115,6 +115,46 @@ sudo systemctl start trendradar-restore-check.service
 sudo journalctl -u trendradar-restore-check.service -n 100 --no-pager
 ```
 
+## 对外公开访问（Cloudflare Tunnel）
+
+当域名与安全边界确认后，可通过 Cloudflare Tunnel（仅出站连接，零入站端口）只对外发布 Web（`127.0.0.1:8080`）；MCP（`127.0.0.1:3333`）**永远不配置公网 ingress**。
+
+### 两种公开保护策略
+
+| 策略 | `/etc/trendradar/web.env` 配置 | 行为与适用场景 |
+|---|---|---|
+| **方案 A：公开看每日全景 + 管理接口锁 Key（推荐）** | `TRENDRADAR_PUBLIC_ACCESS_MODE=public_daily`<br>`TRENDRADAR_TRUST_PROXY=true` | 访客免登录即可访问 `/daily` 每日热点全景、历史日期列表、单条排名轨迹及静态报告；所有写操作、AI 触发、系统运维状态与全量检索端点强制要求 `X-API-Key`；限流按 `CF-Connecting-IP` 识别真实访客 IP（仅信任本机回环代理）。 |
+| **方案 B：全站私密访问（Cloudflare Access）** | `TRENDRADAR_REQUIRE_READ_KEY=true`<br>`TRENDRADAR_TRUST_PROXY=true` | 所有 `/api/*` 读写端点一律要求 `X-API-Key`，再在 Cloudflare Zero Trust 中为域名挂接 Access（邮箱 OTP / GitHub 登录）实现边缘层全站登录墙。 |
+
+### 一键部署 Tunnel（推荐 Dashboard Token 模式）
+
+1. 在 Cloudflare Zero Trust 控制台（Networks -> Tunnels）创建隧道，复制 `TUNNEL_TOKEN`，并添加一条 Public Hostname 指向 `http://127.0.0.1:8080`（**严禁映射 3333**）。
+2. 在服务器运行幂等安装脚本（自动安装官方 `cloudflared` 并配置 `trendradar-cloudflared.service`）：
+
+   ```bash
+   sudo bash deploy/wsl/setup-tunnel.sh --project-root /opt/trendradar --run-user "$USER"
+   ```
+
+3. 将 Token 写入受保护环境文件（`root:root 0600`，Token 通过 `EnvironmentFile` 注入，绝不暴露在命令行参数中）：
+
+   ```bash
+   sudoedit /etc/trendradar/cloudflared.env   # 填入 TUNNEL_TOKEN=...
+   sudoedit /etc/trendradar/web.env           # 开启上述方案 A 或 B 的环境变量
+   sudo systemctl restart trendradar-web.service
+   sudo systemctl enable --now trendradar-cloudflared.service
+   ```
+
+4. 验证状态与公网安全隔离：
+
+   ```bash
+   systemctl is-active trendradar-web trendradar-cloudflared
+   curl -fsS https://<你的域名>/api/daily/latest/overview | head -c 200
+   curl -s -o /dev/null -w '%{http_code}\n' https://<你的域名>/api/system/status   # 方案 A/B 均应返回 401
+   curl -s -o /dev/null -w '%{http_code}\n' https://<你的域名>/docs                # prod 应返回 404
+   ```
+
+> 若更偏好本地 YAML 配置文件模式，可参考 `deploy/wsl/cloudflared-config.example.yml`。
+
 ## 验证
 
 ```bash

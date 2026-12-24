@@ -46,13 +46,34 @@ class TokenBucket:
             return False
 
 
-def _client_ip(scope: dict, trust_cf_header: bool) -> str:
-    if trust_cf_header:
-        for name, value in scope.get("headers") or []:
-            if name.lower() == b"cf-connecting-ip":
-                return value.decode("latin-1", errors="replace")
+_LOOPBACK_PEERS = frozenset({"127.0.0.1", "::1"})
+
+
+def _client_ip(scope: dict, trust_proxy: bool) -> str:
+    """
+    提取限流用客户端 IP。
+
+    仅当显式开启 trust_proxy 且直连对端是本机回环（127.0.0.1 / ::1）时，
+    按 CF-Connecting-IP > X-Forwarded-For 首跳解析真实访客 IP；
+    非回环直连来源绝不信任代理头，防伪造绕过限流。
+    """
     client = scope.get("client")
-    return client[0] if client else "unknown"
+    peer = client[0] if client else "unknown"
+    if trust_proxy and peer in _LOOPBACK_PEERS:
+        cf_ip = ""
+        xff_ip = ""
+        for name, value in scope.get("headers") or []:
+            lower = name.lower()
+            if lower == b"cf-connecting-ip":
+                cf_ip = value.decode("latin-1", errors="replace").strip()
+            elif lower == b"x-forwarded-for":
+                raw = value.decode("latin-1", errors="replace")
+                xff_ip = raw.split(",", 1)[0].strip()
+        if cf_ip:
+            return cf_ip
+        if xff_ip:
+            return xff_ip
+    return peer
 
 
 def _bucket_class(path: str) -> str:
@@ -66,10 +87,12 @@ class RateLimitMiddleware:
 
     def __init__(self, app, host: str = "127.0.0.1",
                  analytics_per_min: int = ANALYTICS_PER_MIN,
-                 default_per_min: int = DEFAULT_PER_MIN):
+                 default_per_min: int = DEFAULT_PER_MIN,
+                 trust_proxy: bool = False):
         self.app = app
-        # 仅隧道形态（绑回环、唯一公网入口是 CF）信任 CF-Connecting-IP
-        self.trust_cf_header = host in ("127.0.0.1", "localhost")
+        self.host = host
+        # 仅当显式开启 TRENDRADAR_TRUST_PROXY 且直连来源为本机回环时信任代理头
+        self.trust_proxy = bool(trust_proxy)
         self.analytics_per_min = analytics_per_min
         self.default_per_min = default_per_min
         self._buckets: dict[tuple[str, str], TokenBucket] = {}
@@ -98,7 +121,7 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        ip = _client_ip(scope, self.trust_cf_header)
+        ip = _client_ip(scope, self.trust_proxy)
         bucket = self._get_bucket(ip, _bucket_class(scope["path"]))
 
         if not bucket.acquire():

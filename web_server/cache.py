@@ -46,6 +46,9 @@ DEFAULT_TTLS: dict[str, int] = {
     "rss.feeds_status": 120,
     # reports（§2.6）
     "reports.list": 300,
+    # daily overview（当日 5min，历史 1h）
+    "daily.overview_today": 300,
+    "daily.overview_history": 3600,
     # sentiment（§2.4）
     "sentiment.prompt": 300,
     "sentiment.results": 300,

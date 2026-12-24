@@ -21,12 +21,26 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 
 from fastapi import Request
 
 _ENV_FILE_SERVER = Path("/etc/trendradar/web.env")
 _KEY_ENV_NAME = "TRENDRADAR_API_KEY"
+
+# public_daily 公开只读模式白名单：仅放行每日全景页面展示必需的最小只读端点
+_PUBLIC_DAILY_READ_PATTERNS = (
+    re.compile(r"^/api/daily/(?:latest|\d{4}-\d{2}-\d{2})/overview$"),
+    re.compile(r"^/api/system/dates$"),
+    re.compile(r"^/api/news/item/\d{4}-\d{2}-\d{2}/\d+/rank-history$"),
+    re.compile(r"^/api/reports/(?:latest|\d{4}-\d{2}-\d{2})/(?:html|download)$"),
+)
+
+
+def is_public_daily_read_path(path: str) -> bool:
+    """判断路径是否属于 public_daily 模式允许匿名只读访问的最小白名单"""
+    return any(pattern.match(path) for pattern in _PUBLIC_DAILY_READ_PATTERNS)
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -63,10 +77,18 @@ def _constant_time_equals(provided: str, expected: str) -> bool:
 class AuthMiddleware:
     """纯 ASGI 认证中间件（内层：限流之后、路由之前执行）"""
 
-    def __init__(self, app, api_key: str | None, require_read_key: bool = False, project_root: Path | None = None):
+    def __init__(
+        self,
+        app,
+        api_key: str | None,
+        require_read_key: bool = False,
+        project_root: Path | None = None,
+        public_access_mode: str = "open",
+    ):
         self.app = app
         self.require_read_key = require_read_key
         self.project_root = project_root
+        self.public_access_mode = public_access_mode or "open"
         self._api_key = api_key
 
     def _resolve_key(self) -> str | None:
@@ -75,12 +97,21 @@ class AuthMiddleware:
         return key or self._api_key
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope.get("path", "").startswith("/api/"):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not path.startswith("/api/"):
             await self.app(scope, receive, send)
             return
 
         method = scope.get("method", "GET").upper()
-        needs_key = method not in {"GET", "HEAD", "OPTIONS"} or self.require_read_key
+        is_read = method in {"GET", "HEAD", "OPTIONS"}
+        if not is_read:
+            needs_key = True
+        elif self.require_read_key:
+            needs_key = True
+        elif self.public_access_mode == "public_daily":
+            needs_key = not is_public_daily_read_path(path)
+        else:
+            needs_key = False
 
         if needs_key:
             expected = self._resolve_key()

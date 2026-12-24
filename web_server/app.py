@@ -109,7 +109,7 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
         # SPA 前端路由白名单：fallback 只服务已知页面，不给任意路径回 200 HTML
         # （否则 /etc/passwd/html 这类穿越探测路径会被吞成 200，design/06 §8）
         _SPA_ROUTES = {
-            "dashboard", "live", "topics", "search",
+            "daily", "dashboard", "live", "topics", "search",
             "sentiment", "compare", "reports", "system",
         }
 
@@ -142,12 +142,14 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
         api_key=load_api_key(settings.project_root),
         require_read_key=settings.require_read_key,
         project_root=settings.project_root,
+        public_access_mode=settings.public_access_mode,
     )
     app.add_middleware(
         RateLimitMiddleware,
         host=settings.host,
         analytics_per_min=ANALYTICS_PER_MIN,
         default_per_min=DEFAULT_PER_MIN,
+        trust_proxy=settings.trust_proxy,
     )
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)

@@ -95,6 +95,28 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
+def find_legacy_report(settings: WebSettings, date: str) -> dict:
+    """
+    检测指定日期是否存在旧静态 HTML 报告（复用 _safe_report_file 三重防护）。
+    绝不抛出异常，未找到时返回 available=False。
+    """
+    try:
+        target = _safe_report_file(settings, date, None)
+    except ApiError:
+        return {
+            "available": False,
+            "url": None,
+            "download_url": None,
+            "filename": None,
+        }
+    return {
+        "available": True,
+        "url": f"/api/reports/{date}/html",
+        "download_url": f"/api/reports/{date}/download",
+        "filename": target.name,
+    }
+
+
 @router.get("/reports", summary="已生成的报告列表（日期、文件、大小）")
 def list_reports(
     offset: int = 0,

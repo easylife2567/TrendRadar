@@ -1,0 +1,30 @@
+# TrendRadar Cloudflare Tunnel 服务单元（模板，由 setup-tunnel.sh 渲染）
+# 安全边界：
+# 1. TUNNEL_TOKEN 通过 EnvironmentFile=/etc/trendradar/cloudflared.env 传入，绝不出现在命令行参数中
+# 2. 仅作为出站隧道转发到本机 Web 127.0.0.1:8080（Public Hostname 在 Cloudflare 控制台配置）
+# 3. 永不暴露 MCP 服务（127.0.0.1:3333）到公网
+[Unit]
+Description=TrendRadar Cloudflare Tunnel (Web 8080 Only)
+After=network-online.target trendradar-web.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+EnvironmentFile=/etc/trendradar/cloudflared.env
+ExecStart=@CLOUDFLARED_BIN@ tunnel --no-autoupdate run
+Restart=always
+RestartSec=5
+
+# 最小权限加固
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

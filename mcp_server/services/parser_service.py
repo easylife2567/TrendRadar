@@ -406,7 +406,7 @@ class ParserService:
         """
         date_str = self.get_date_folder_name(date)
         platform_key = ','.join(sorted(platform_ids)) if platform_ids else 'all'
-        cache_key = f"read_all:{db_type}:{date_str}:{platform_key}"
+        cache_key = f"read_all:{self.output_root}:{db_type}:{date_str}:{platform_key}"
 
         is_today = (date is None) or (date.date() == datetime.now().date())
         ttl = 900 if is_today else 900
@@ -788,3 +788,543 @@ class ParserService:
                 conn.close()
         except sqlite3.Error:
             return None
+
+    # ============================================
+    # 每日热点全景下沉只读查询（全部 mode=ro，旧库表缺失优雅降级）
+    # ============================================
+
+    def get_ai_filter_data(self, date: datetime = None, items_per_tag: int = 50) -> Dict:
+        """
+        只读读取当日 AI 筛选标签与命中结果（兼容旧库无 ai_filter_* 表）。
+
+        Returns:
+            {
+                "available": bool,
+                "total_hits": int,
+                "tags": [
+                    {
+                        "id", "tag", "description", "priority",
+                        "hit_count", "hotlist_count", "rss_count",
+                        "avg_relevance", "items": [...]
+                    }
+                ],
+                "item_tags": {news_item_id: [{"tag", "relevance_score", "priority"}]}
+            }
+        """
+        empty = {"available": False, "total_hits": 0, "tags": [], "item_tags": {}}
+        try:
+            with self.connect_readonly(date, "news") as conn:
+                tables = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if "ai_filter_tags" not in tables or "ai_filter_results" not in tables:
+                    return empty
+
+                tag_rows = conn.execute(
+                    """
+                    SELECT id, tag, description, priority, status, version
+                    FROM ai_filter_tags
+                    WHERE status = 'active'
+                    ORDER BY priority ASC, id ASC
+                    """
+                ).fetchall()
+                if not tag_rows:
+                    tag_rows = conn.execute(
+                        """
+                        SELECT id, tag, description, priority, status, version
+                        FROM ai_filter_tags
+                        WHERE version = (SELECT MAX(version) FROM ai_filter_tags)
+                        ORDER BY priority ASC, id ASC
+                        """
+                    ).fetchall()
+                if not tag_rows:
+                    return empty
+
+                tag_map: Dict[int, Dict] = {}
+                for row in tag_rows:
+                    tag_map[row["id"]] = {
+                        "id": row["id"],
+                        "tag": row["tag"],
+                        "description": row["description"] or "",
+                        "priority": row["priority"] if row["priority"] is not None else 9999,
+                        "hit_count": 0,
+                        "hotlist_count": 0,
+                        "rss_count": 0,
+                        "avg_relevance": 0.0,
+                        "_scores": [],
+                        "_seen_keys": set(),
+                        "items": [],
+                    }
+
+                tag_ids = list(tag_map.keys())
+                placeholders = ",".join("?" * len(tag_ids))
+                result_rows = conn.execute(
+                    f"""
+                    SELECT r.news_item_id, r.source_type, r.tag_id, r.relevance_score
+                    FROM ai_filter_results r
+                    WHERE r.status = 'active' AND r.tag_id IN ({placeholders})
+                    ORDER BY r.relevance_score DESC, r.id ASC
+                    """,
+                    tag_ids,
+                ).fetchall()
+
+                hot_ids = sorted(
+                    {row["news_item_id"] for row in result_rows if (row["source_type"] or "hotlist") == "hotlist"}
+                )
+                rss_ids = sorted(
+                    {row["news_item_id"] for row in result_rows if row["source_type"] == "rss"}
+                )
+
+                hot_items: Dict[int, Dict] = {}
+                if hot_ids and "news_items" in tables:
+                    hp = ",".join("?" * len(hot_ids))
+                    for item in conn.execute(
+                        f"""
+                        SELECT n.id, n.title, n.platform_id, p.name AS platform_name,
+                               n.rank, n.url, n.mobile_url, n.first_crawl_time, n.last_crawl_time
+                        FROM news_items n
+                        LEFT JOIN platforms p ON p.id = n.platform_id
+                        WHERE n.id IN ({hp})
+                        """,
+                        hot_ids,
+                    ).fetchall():
+                        hot_items[item["id"]] = dict(item)
+        except (DataNotFoundError, sqlite3.Error):
+            return empty
+
+        # 若有 RSS 命中，只读打开同日 rss 库补全元数据
+        rss_items: Dict[int, Dict] = {}
+        if rss_ids:
+            try:
+                with self.connect_readonly(date, "rss") as rss_conn:
+                    rp = ",".join("?" * len(rss_ids))
+                    for item in rss_conn.execute(
+                        f"""
+                        SELECT i.id, i.title, i.feed_id, f.name AS feed_name,
+                               i.url, i.published_at, i.summary, i.author
+                        FROM rss_items i
+                        LEFT JOIN rss_feeds f ON f.id = i.feed_id
+                        WHERE i.id IN ({rp})
+                        """,
+                        rss_ids,
+                    ).fetchall():
+                        rss_items[item["id"]] = dict(item)
+            except (DataNotFoundError, sqlite3.Error):
+                pass
+
+        item_tags: Dict[int, List[Dict]] = {}
+        unique_hits = set()
+        for row in result_rows:
+            tag_entry = tag_map.get(row["tag_id"])
+            if not tag_entry:
+                continue
+            source_type = row["source_type"] or "hotlist"
+            item_id = row["news_item_id"]
+            score = round(float(row["relevance_score"] or 0.0), 4)
+
+            if source_type == "hotlist":
+                meta = hot_items.get(item_id)
+                if not meta:
+                    continue
+                item_obj = {
+                    "id": item_id,
+                    "source_type": "hotlist",
+                    "title": meta["title"],
+                    "platform_id": meta["platform_id"],
+                    "platform_name": meta["platform_name"] or meta["platform_id"],
+                    "rank": meta["rank"],
+                    "url": meta["url"] or meta["mobile_url"] or "",
+                    "relevance_score": score,
+                }
+                item_tags.setdefault(item_id, []).append(
+                    {
+                        "tag": tag_entry["tag"],
+                        "relevance_score": score,
+                        "priority": tag_entry["priority"],
+                    }
+                )
+            else:
+                meta = rss_items.get(item_id)
+                if not meta:
+                    continue
+                item_obj = {
+                    "id": item_id,
+                    "source_type": "rss",
+                    "title": meta["title"],
+                    "platform_id": meta["feed_id"],
+                    "platform_name": meta["feed_name"] or meta["feed_id"],
+                    "rank": None,
+                    "url": meta["url"] or "",
+                    "published_at": meta["published_at"] or "",
+                    "relevance_score": score,
+                }
+
+            hit_key = (source_type, item_id)
+            unique_hits.add(hit_key)
+            if hit_key not in tag_entry["_seen_keys"]:
+                tag_entry["_seen_keys"].add(hit_key)
+                tag_entry["hit_count"] += 1
+                if source_type == "hotlist":
+                    tag_entry["hotlist_count"] += 1
+                else:
+                    tag_entry["rss_count"] += 1
+                tag_entry["_scores"].append(score)
+                if len(tag_entry["items"]) < items_per_tag:
+                    tag_entry["items"].append(item_obj)
+
+        tags_out = []
+        for entry in tag_map.values():
+            scores = entry.pop("_scores")
+            entry.pop("_seen_keys")
+            entry["avg_relevance"] = round(sum(scores) / len(scores), 3) if scores else 0.0
+            tags_out.append(entry)
+
+        tags_out.sort(key=lambda x: (-x["hit_count"], x["priority"], x["id"]))
+        for tags_list in item_tags.values():
+            tags_list.sort(key=lambda x: (-x["relevance_score"], x["priority"]))
+
+        return {
+            "available": True,
+            "total_hits": len(unique_hits),
+            "tags": tags_out,
+            "item_tags": item_tags,
+        }
+
+    def get_title_changes_for_date(self, date: datetime = None, limit: int = 50) -> List[Dict]:
+        """只读读取当日标题变更记录（兼容旧库无 title_changes 表）"""
+        try:
+            with self.connect_readonly(date, "news") as conn:
+                rows = conn.execute(
+                    """
+                    SELECT tc.id, tc.news_item_id, tc.old_title, tc.new_title, tc.changed_at,
+                           n.platform_id, p.name AS platform_name, n.title AS current_title,
+                           n.url, n.rank
+                    FROM title_changes tc
+                    JOIN news_items n ON n.id = tc.news_item_id
+                    LEFT JOIN platforms p ON p.id = n.platform_id
+                    ORDER BY tc.changed_at DESC, tc.id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+                return [
+                    {
+                        "id": r["id"],
+                        "news_item_id": r["news_item_id"],
+                        "platform_id": r["platform_id"],
+                        "platform_name": r["platform_name"] or r["platform_id"],
+                        "old_title": r["old_title"],
+                        "new_title": r["new_title"],
+                        "current_title": r["current_title"],
+                        "url": r["url"] or "",
+                        "rank": r["rank"],
+                        "changed_at": r["changed_at"] or "",
+                    }
+                    for r in rows
+                ]
+        except (DataNotFoundError, sqlite3.Error):
+            return []
+
+    def get_rank_histories_batch(self, date: datetime = None, news_ids: Optional[List[int]] = None) -> Dict:
+        """
+        批量只读查询当日多条新闻的排名轨迹，按全天 crawl_records 时段展开并保留脱榜断点 None。
+        """
+        if not news_ids:
+            return {"crawl_times": [], "series": {}}
+        unique_ids = sorted({int(nid) for nid in news_ids if nid is not None})
+        if not unique_ids:
+            return {"crawl_times": [], "series": {}}
+
+        try:
+            with self.connect_readonly(date, "news") as conn:
+                crawl_rows = conn.execute(
+                    "SELECT crawl_time FROM crawl_records ORDER BY crawl_time ASC"
+                ).fetchall()
+                crawl_times = [r["crawl_time"] for r in crawl_rows if r["crawl_time"]]
+
+                placeholders = ",".join("?" * len(unique_ids))
+                rh_rows = conn.execute(
+                    f"""
+                    SELECT news_item_id, rank, crawl_time
+                    FROM rank_history
+                    WHERE news_item_id IN ({placeholders})
+                    ORDER BY news_item_id, crawl_time ASC, id ASC
+                    """,
+                    unique_ids,
+                ).fetchall()
+        except (DataNotFoundError, sqlite3.Error):
+            return {"crawl_times": [], "series": {}}
+
+        if not crawl_times:
+            crawl_times = sorted({r["crawl_time"] for r in rh_rows if r["crawl_time"]})
+
+        by_item: Dict[int, Dict[str, int]] = {nid: {} for nid in unique_ids}
+        for row in rh_rows:
+            ct = row["crawl_time"]
+            if ct:
+                by_item.setdefault(row["news_item_id"], {})[ct] = int(row["rank"])
+
+        series = {
+            nid: [by_item.get(nid, {}).get(ct, None) for ct in crawl_times]
+            for nid in unique_ids
+        }
+        return {"crawl_times": crawl_times, "series": series}
+
+    def get_hourly_platform_activity(self, date: datetime = None) -> Dict:
+        """只读统计当日 24h × 平台活跃热力矩阵（每小时去重上榜条目数）"""
+        hours = [f"{h:02d}:00" for h in range(24)]
+        try:
+            with self.connect_readonly(date, "news") as conn:
+                rows = conn.execute(
+                    """
+                    SELECT substr(rh.crawl_time, 1, 2) AS hour_str,
+                           n.platform_id,
+                           COALESCE(p.name, n.platform_id) AS platform_name,
+                           COUNT(DISTINCT rh.news_item_id) AS item_count
+                    FROM rank_history rh
+                    JOIN news_items n ON n.id = rh.news_item_id
+                    LEFT JOIN platforms p ON p.id = n.platform_id
+                    WHERE length(rh.crawl_time) >= 2
+                    GROUP BY hour_str, n.platform_id
+                    """
+                ).fetchall()
+        except (DataNotFoundError, sqlite3.Error):
+            return {"hours": hours, "platforms": [], "matrix": [], "max_count": 0}
+
+        platform_totals: Dict[str, int] = {}
+        platform_names: Dict[str, str] = {}
+        cell_counts: Dict[Tuple[int, str], int] = {}
+        for r in rows:
+            try:
+                hour_idx = int(r["hour_str"])
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= hour_idx <= 23):
+                continue
+            pid = r["platform_id"]
+            cnt = int(r["item_count"] or 0)
+            platform_names[pid] = r["platform_name"] or pid
+            platform_totals[pid] = platform_totals.get(pid, 0) + cnt
+            cell_counts[(hour_idx, pid)] = cnt
+
+        sorted_pids = sorted(platform_totals.keys(), key=lambda p: (-platform_totals[p], p))
+        platforms = [{"id": pid, "name": platform_names[pid]} for pid in sorted_pids]
+        pid_to_idx = {pid: idx for idx, pid in enumerate(sorted_pids)}
+
+        matrix = []
+        max_count = 0
+        for (hour_idx, pid), cnt in sorted(cell_counts.items()):
+            matrix.append([hour_idx, pid_to_idx[pid], cnt])
+            if cnt > max_count:
+                max_count = cnt
+
+        return {
+            "hours": hours,
+            "platforms": platforms,
+            "matrix": matrix,
+            "max_count": max_count,
+        }
+
+    def get_daily_source_health_summary(self, date: datetime = None) -> Dict:
+        """
+        汇总当日热榜与 RSS 源采集健康度，并显式折叠高频/长期失败源（含最近错误如 429）。
+        """
+        hotlist_rounds = 0
+        hotlist_times: List[str] = []
+        hotlist_sources: Dict[str, Dict] = {}
+        hotlist_total_checks = 0
+        hotlist_failed_checks = 0
+
+        try:
+            with self.connect_readonly(date, "news") as conn:
+                tables = {
+                    r["name"]
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if "crawl_records" in tables:
+                    cr_rows = conn.execute(
+                        "SELECT crawl_time FROM crawl_records ORDER BY crawl_time ASC"
+                    ).fetchall()
+                    hotlist_times = [r["crawl_time"] for r in cr_rows if r["crawl_time"]]
+                    hotlist_rounds = len(hotlist_times)
+
+                if "crawl_records" in tables and "crawl_source_status" in tables:
+                    rows = conn.execute(
+                        """
+                        SELECT css.platform_id, COALESCE(p.name, css.platform_id) AS name,
+                               css.status, cr.crawl_time
+                        FROM crawl_source_status css
+                        JOIN crawl_records cr ON cr.id = css.crawl_record_id
+                        LEFT JOIN platforms p ON p.id = css.platform_id
+                        ORDER BY cr.crawl_time ASC
+                        """
+                    ).fetchall()
+                    for r in rows:
+                        pid = r["platform_id"]
+                        stat = hotlist_sources.setdefault(
+                            pid,
+                            {
+                                "source_type": "hotlist",
+                                "id": pid,
+                                "name": r["name"] or pid,
+                                "success": 0,
+                                "failed": 0,
+                                "total": 0,
+                                "last_error": "",
+                            },
+                        )
+                        stat["total"] += 1
+                        hotlist_total_checks += 1
+                        if r["status"] == "failed":
+                            stat["failed"] += 1
+                            hotlist_failed_checks += 1
+                        else:
+                            stat["success"] += 1
+        except (DataNotFoundError, sqlite3.Error):
+            pass
+
+        rss_rounds = 0
+        rss_times: List[str] = []
+        rss_sources: Dict[str, Dict] = {}
+        rss_total_checks = 0
+        rss_failed_checks = 0
+
+        try:
+            with self.connect_readonly(date, "rss") as rss_conn:
+                tables = {
+                    r["name"]
+                    for r in rss_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                if "rss_crawl_records" in tables:
+                    cr_rows = rss_conn.execute(
+                        "SELECT crawl_time FROM rss_crawl_records ORDER BY crawl_time ASC"
+                    ).fetchall()
+                    rss_times = [r["crawl_time"] for r in cr_rows if r["crawl_time"]]
+                    rss_rounds = len(rss_times)
+
+                if "rss_crawl_records" in tables and "rss_crawl_status" in tables:
+                    rows = rss_conn.execute(
+                        """
+                        SELECT rcs.feed_id, COALESCE(f.name, rcs.feed_id) AS name,
+                               rcs.status, rcs.error_message, rcr.crawl_time
+                        FROM rss_crawl_status rcs
+                        JOIN rss_crawl_records rcr ON rcr.id = rcs.crawl_record_id
+                        LEFT JOIN rss_feeds f ON f.id = rcs.feed_id
+                        ORDER BY rcr.crawl_time ASC
+                        """
+                    ).fetchall()
+                    for r in rows:
+                        fid = r["feed_id"]
+                        stat = rss_sources.setdefault(
+                            fid,
+                            {
+                                "source_type": "rss",
+                                "id": fid,
+                                "name": r["name"] or fid,
+                                "success": 0,
+                                "failed": 0,
+                                "total": 0,
+                                "last_error": "",
+                            },
+                        )
+                        stat["total"] += 1
+                        rss_total_checks += 1
+                        if r["status"] == "failed":
+                            stat["failed"] += 1
+                            rss_failed_checks += 1
+                            if r["error_message"]:
+                                stat["last_error"] = str(r["error_message"])[:200]
+                        else:
+                            stat["success"] += 1
+        except (DataNotFoundError, sqlite3.Error):
+            pass
+
+        def _finalize(sources_dict: Dict[str, Dict]) -> List[Dict]:
+            out = []
+            for item in sources_dict.values():
+                total = item["total"]
+                rate = round(item["success"] / total, 4) if total else 1.0
+                out.append({**item, "success_rate": rate})
+            out.sort(key=lambda x: (x["success_rate"], -x["failed"], x["id"]))
+            return out
+
+        hotlist_list = _finalize(hotlist_sources)
+        rss_list = _finalize(rss_sources)
+
+        degraded_sources = [
+            s
+            for s in (hotlist_list + rss_list)
+            if s["failed"] > 0 and (s["success_rate"] < 0.8 or s["failed"] >= 3)
+        ]
+        degraded_sources.sort(key=lambda x: (-x["failed"], x["success_rate"], x["id"]))
+
+        total_checks = hotlist_total_checks + rss_total_checks
+        total_failed = hotlist_failed_checks + rss_failed_checks
+        overall_rate = round((total_checks - total_failed) / total_checks, 4) if total_checks else 1.0
+
+        all_times = sorted(set(hotlist_times + rss_times))
+        return {
+            "overall_success_rate": overall_rate,
+            "total_checks": total_checks,
+            "failed_checks": total_failed,
+            "hotlist": {
+                "crawl_rounds": hotlist_rounds,
+                "total_checks": hotlist_total_checks,
+                "failed_checks": hotlist_failed_checks,
+                "success_rate": (
+                    round((hotlist_total_checks - hotlist_failed_checks) / hotlist_total_checks, 4)
+                    if hotlist_total_checks
+                    else 1.0
+                ),
+                "sources": hotlist_list,
+            },
+            "rss": {
+                "crawl_rounds": rss_rounds,
+                "total_checks": rss_total_checks,
+                "failed_checks": rss_failed_checks,
+                "success_rate": (
+                    round((rss_total_checks - rss_failed_checks) / rss_total_checks, 4)
+                    if rss_total_checks
+                    else 1.0
+                ),
+                "sources": rss_list,
+            },
+            "degraded_sources": degraded_sources,
+            "time_span": {
+                "start": all_times[0] if all_times else None,
+                "end": all_times[-1] if all_times else None,
+            },
+        }
+
+    def get_rss_distribution_for_date(self, date: datetime = None) -> Dict:
+        """只读统计当日 RSS 总条目数及各订阅源贡献度（无库时返回 0）"""
+        try:
+            with self.connect_readonly(date, "rss") as rss_conn:
+                rows = rss_conn.execute(
+                    """
+                    SELECT i.feed_id, COALESCE(f.name, i.feed_id) AS feed_name,
+                           COUNT(*) AS item_count
+                    FROM rss_items i
+                    LEFT JOIN rss_feeds f ON f.id = i.feed_id
+                    GROUP BY i.feed_id
+                    ORDER BY item_count DESC, i.feed_id ASC
+                    """
+                ).fetchall()
+                feeds = [
+                    {
+                        "id": r["feed_id"],
+                        "name": r["feed_name"] or r["feed_id"],
+                        "count": int(r["item_count"] or 0),
+                    }
+                    for r in rows
+                ]
+                return {
+                    "total_items": sum(f["count"] for f in feeds),
+                    "active_feeds": len(feeds),
+                    "feeds": feeds,
+                }
+        except (DataNotFoundError, sqlite3.Error):
+            return {"total_items": 0, "active_feeds": 0, "feeds": []}

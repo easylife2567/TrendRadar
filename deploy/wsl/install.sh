@@ -74,6 +74,11 @@ if [[ ! -f "$WEB_ENV" ]]; then
         echo "TRENDRADAR_ENV=prod"
         echo "TRENDRADAR_OUTPUT_ROOT=$OUTPUT_ROOT"
         echo "LOCAL_RETENTION_DAYS=90"
+        echo "# 公网对外访问建议开启以下两项（每日全景公开只读，写与运维接口锁定 X-API-Key）："
+        echo "# TRENDRADAR_PUBLIC_ACCESS_MODE=public_daily"
+        echo "# TRENDRADAR_TRUST_PROXY=true"
+        echo "# 若改用全站私密访问（配合 Cloudflare Access），可开启："
+        echo "# TRENDRADAR_REQUIRE_READ_KEY=true"
     } > "$WEB_ENV"
 else
     grep -q '^TRENDRADAR_API_KEY=' "$WEB_ENV" || echo "TRENDRADAR_API_KEY=$(openssl rand -hex 32)" >> "$WEB_ENV"
@@ -148,6 +153,19 @@ wait_for_web_health() {
     local timeout="${2:-30}"
     local interval="${3:-1}"
     local elapsed=0
+    local env_file="${WEB_ENV:-}"
+    local api_key=""
+    if [[ -n "$env_file" && -r "$env_file" ]]; then
+        api_key="$(sed -n 's/^TRENDRADAR_API_KEY=//p' "$env_file" | tail -1 | tr -d '[:space:]')"
+    fi
+
+    _probe_web() {
+        if [[ -n "$api_key" ]]; then
+            printf 'header = "X-API-Key: %s"\n' "$api_key" | curl -fsS --max-time 2 -K - "$url" >/dev/null 2>&1
+        else
+            curl -fsS --max-time 2 "$url" >/dev/null 2>&1
+        fi
+    }
 
     say "Waiting for Web API health check (timeout ${timeout}s)"
     while (( elapsed < timeout )); do
@@ -155,7 +173,7 @@ wait_for_web_health() {
             journalctl -u trendradar-web.service -n 30 --no-pager || true
             fail "trendradar-web.service entered failed state; inspect with: journalctl -u trendradar-web.service -n 50 --no-pager"
         fi
-        if curl -fsS --max-time 2 "$url" >/dev/null 2>&1 && systemctl is-active --quiet trendradar-web.service; then
+        if _probe_web && systemctl is-active --quiet trendradar-web.service; then
             echo "Web API health check passed (${elapsed}s): $url"
             return 0
         fi
@@ -167,7 +185,7 @@ wait_for_web_health() {
         journalctl -u trendradar-web.service -n 30 --no-pager || true
         fail "trendradar-web.service entered failed state; inspect with: journalctl -u trendradar-web.service -n 50 --no-pager"
     fi
-    if curl -fsS --max-time 2 "$url" >/dev/null 2>&1 && systemctl is-active --quiet trendradar-web.service; then
+    if _probe_web && systemctl is-active --quiet trendradar-web.service; then
         echo "Web API health check passed (${elapsed}s): $url"
         return 0
     fi
