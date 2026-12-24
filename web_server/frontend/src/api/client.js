@@ -12,7 +12,14 @@ const KEY_STORAGE = 'trendradar_api_key'
 /* ---------------- toast ---------------- */
 
 export const toasts = reactive([])
+export const authState = reactive({
+  readonlyPublic: false,
+})
 let toastSeq = 0
+
+export function setPublicReadonlyMode(enabled) {
+  authState.readonlyPublic = Boolean(enabled)
+}
 
 export function toast(message, { type = 'error', sticky = false } = {}) {
   const id = ++toastSeq
@@ -84,7 +91,9 @@ async function request(path, { method = 'GET', body, timeout = 8000, silent = fa
       if (!silent) toastError(e)
       throw e
     }
-    if (!silent) toastError(err)
+    const suppressPublic401 =
+      method === 'GET' && err instanceof ApiError && err.status === 401 && !apiKey
+    if (!silent && !suppressPublic401) toastError(err)
     throw err
   } finally {
     clearTimeout(timer)

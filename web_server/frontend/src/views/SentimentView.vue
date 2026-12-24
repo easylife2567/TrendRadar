@@ -12,6 +12,7 @@ import { useDateRange } from '../composables/useDateRange'
 import { fmtRelTime } from '../utils/time'
 import AiBadge from '../components/AiBadge.vue'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 // ECharts 重 chunk 异步加载（04 §6 首屏预算）
 const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.vue'))
@@ -22,6 +23,7 @@ const { range, presets } = useDateRange('最近7天')
 const topic = ref('')
 const limit = ref(50)
 const running = ref(false)
+const authRequired = ref(false)
 const result = ref(null) // run 端点 data
 const history = ref([])
 
@@ -67,9 +69,16 @@ async function loadHistory() {
   try {
     const d = await api.get('/api/analytics/sentiment/results?limit=20', { silent: true })
     history.value = d?.results || []
-  } catch {
+    authRequired.value = false
+  } catch (err) {
+    if (err?.status === 401) authRequired.value = true
     history.value = []
   }
+}
+
+function handleUnlocked() {
+  authRequired.value = false
+  loadHistory()
 }
 
 onMounted(loadHistory)
@@ -148,6 +157,8 @@ const platformOption = computed(() => {
     <div v-if="running" class="card section running">
       <p>{{ t('sentiment.runningHint') }}</p>
     </div>
+
+    <AdminKeyGate v-if="authRequired" @unlocked="handleUnlocked" />
 
     <template v-if="result">
       <div class="card section ai-container">

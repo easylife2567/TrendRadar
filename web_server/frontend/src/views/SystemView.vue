@@ -17,15 +17,21 @@ const schedule = ref(null)
 const status = ref(null)
 const dates = ref([])
 const health = ref(null)
+const authRequired = ref(false)
 
 async function fetchAll() {
+  let saw401 = false
+  const onErr = (err) => {
+    if (err?.status === 401) saw401 = true
+  }
   const jobs = [
-    api.get('/api/system/schedule', { silent: true }).then((d) => (schedule.value = d)).catch(() => {}),
-    api.get('/api/system/status', { silent: true }).then((d) => (status.value = d)).catch(() => {}),
-    api.get('/api/system/dates', { silent: true }).then((d) => (dates.value = d || [])).catch(() => {}),
-    api.get('/api/system/health/sources', { silent: true }).then((d) => (health.value = d)).catch(() => {}),
+    api.get('/api/system/schedule', { silent: true }).then((d) => (schedule.value = d)).catch(onErr),
+    api.get('/api/system/status', { silent: true }).then((d) => (status.value = d)).catch(onErr),
+    api.get('/api/system/dates', { silent: true }).then((d) => (dates.value = d || [])).catch(onErr),
+    api.get('/api/system/health/sources', { silent: true }).then((d) => (health.value = d)).catch(onErr),
   ]
   await Promise.all(jobs)
+  authRequired.value = saw401 && !status.value
 }
 
 /* ---- 倒计时（schedule.enabled 时，next_period 每 30s 重算） ----
@@ -84,7 +90,10 @@ const busy = ref('')
 function saveKey() {
   apiKey.value = apiKey.value.trim()
   setStoredApiKey(apiKey.value)
-  if (apiKey.value) toast(t('system.keySaved'), { type: 'success' })
+  if (apiKey.value) {
+    toast(t('system.keySaved'), { type: 'success' })
+    fetchAll()
+  }
 }
 
 function clearKey() {
@@ -143,6 +152,11 @@ const scheduleText = computed(() => {
 <template>
   <div class="page">
     <h1 class="page-title">{{ t('system.title') }}</h1>
+
+    <div v-if="authRequired" class="card section auth-banner">
+      <p class="auth-banner-title">🔒 {{ t('auth.title') }}</p>
+      <p class="muted">{{ t('auth.desc') }}</p>
+    </div>
 
     <div class="two-col">
       <!-- 调度倒计时 -->
@@ -233,6 +247,17 @@ const scheduleText = computed(() => {
 .page-title {
   font-size: var(--text-xl);
   margin-bottom: var(--sp-4);
+}
+
+.auth-banner {
+  border-left: 2px solid var(--sem-info);
+  margin-bottom: var(--sp-4);
+}
+
+.auth-banner-title {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .two-col {

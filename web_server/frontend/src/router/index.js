@@ -1,12 +1,17 @@
 /*
- * design/04 §2 路由表：路由级动态 import 分包（8 页各一 chunk，04 §6 性能预算）
+ * design/04 §2 路由表：路由级动态 import 分包（9 页各一 chunk，04 §6 性能预算）
+ * 根路径默认进入「每日热点全景」/daily，公开只读模式下访客免登录即可直接浏览。
  */
 import { createRouter, createWebHistory } from 'vue-router'
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/dashboard' },
+    { path: '/', redirect: '/daily' },
+    {
+      path: '/daily/:date?',
+      component: () => import('../views/DailyView.vue'),
+    },
     {
       path: '/dashboard',
       component: () => import('../views/DashboardView.vue'),
@@ -39,6 +44,6 @@ export const router = createRouter({
       path: '/system',
       component: () => import('../views/SystemView.vue'),
     },
-    { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
+    { path: '/:pathMatch(.*)*', redirect: '/daily' },
   ],
 })

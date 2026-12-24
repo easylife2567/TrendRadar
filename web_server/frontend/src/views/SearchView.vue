@@ -10,6 +10,7 @@ import { useI18n } from '../composables/useI18n'
 import { useDateRange } from '../composables/useDateRange'
 import EmptyState from '../components/EmptyState.vue'
 import NewsItem from '../components/NewsItem.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 // ECharts 重 chunk 异步加载（04 §6 首屏预算）
 const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.vue'))
@@ -23,6 +24,7 @@ const { range, presets } = useDateRange('最近30天')
 const results = ref([])
 const searched = ref(false)
 const loading = ref(false)
+const authRequired = ref(false)
 const platform = ref('')
 const sourceType = ref('hot')
 
@@ -44,12 +46,18 @@ async function runSearch() {
     results.value = sourceType.value === 'rss'
       ? rows.filter((row) => ['rss', 'feed'].includes(String(row.type || row.source_type || '').toLowerCase()))
       : rows
+    authRequired.value = false
     searched.value = true
-  } catch {
-    /* toast 已弹 */
+  } catch (err) {
+    if (err?.status === 401) authRequired.value = true
   } finally {
     loading.value = false
   }
+}
+
+function handleUnlocked() {
+  authRequired.value = false
+  if (query.value.trim()) runSearch()
 }
 
 onMounted(() => {
@@ -132,6 +140,8 @@ const platformDist = computed(() => {
     </form>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <template v-else-if="searched">
       <EmptyState v-if="!results.length" :text="t('search.empty')" :hint="t('search.emptyHint')" />

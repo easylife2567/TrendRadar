@@ -16,12 +16,14 @@ import { usePolling } from '../composables/usePolling'
 const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.vue'))
 import SourceHealthGrid from '../components/SourceHealthGrid.vue'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 import { hhmm } from '../utils/time'
 
 const { t } = useI18n()
 const router = useRouter()
 
 const loading = ref(true)
+const authRequired = ref(false)
 const status = ref(null)
 const trending = ref(null)
 const viral = ref([])
@@ -33,17 +35,29 @@ const predicted = ref([])
 const today = new Date().toISOString().slice(0, 10)
 
 async function fetchOne() {
-  // 各源独立容错：一挂不拖垮整页（toast 由 client 弹）
+  // 各源独立容错：一挂不拖垮整页；若核心状态 401 说明处于公开只读/鉴权模式
+  let saw401 = false
+  const guard = (err) => {
+    if (err?.status === 401) saw401 = true
+  }
   const jobs = [
-    api.get('/api/system/status', { silent: true }).then((d) => (status.value = d)).catch(() => {}),
-    api.get('/api/topics/trending?top_n=20', { silent: true }).then((d) => (trending.value = d)).catch(() => {}),
-    api.get('/api/analytics/viral', { silent: true }).then((d) => (viral.value = d || [])).catch(() => {}),
-    api.get('/api/system/health/sources', { silent: true }).then((d) => (health.value = d)).catch(() => {}),
-    api.get(`/api/news/date/${today}?limit=1000`, { silent: true }).then((d) => (todayCount.value = d?.length ?? null)).catch(() => {}),
-    api.get('/api/analytics/predict?lookahead_hours=6', { silent: true }).then((d) => (predicted.value = d || [])).catch(() => {}),
+    api.get('/api/system/status', { silent: true }).then((d) => (status.value = d)).catch(guard),
+    api.get('/api/topics/trending?top_n=20', { silent: true }).then((d) => (trending.value = d)).catch(guard),
+    api.get('/api/analytics/viral', { silent: true }).then((d) => (viral.value = d || [])).catch(guard),
+    api.get('/api/system/health/sources', { silent: true }).then((d) => (health.value = d)).catch(guard),
+    api.get(`/api/news/date/${today}?limit=1000`, { silent: true }).then((d) => (todayCount.value = d?.length ?? null)).catch(guard),
+    api.get('/api/analytics/predict?lookahead_hours=6', { silent: true }).then((d) => (predicted.value = d || [])).catch(guard),
     keywordSeriesJob(),
   ]
   await Promise.all(jobs)
+  authRequired.value = saw401 && !status.value && !trending.value
+}
+
+async function handleUnlocked() {
+  authRequired.value = false
+  loading.value = true
+  await fetchOne()
+  loading.value = false
 }
 
 // 关注词曲线：取 trending top5 词 → keyword-series（design/07 差异#11 下沉查询）
@@ -126,6 +140,8 @@ const topics = computed(() => (trending.value?.topics || []).slice(0, 10))
     <span v-if="stale" class="stale-hint">{{ t('topbar.stale') }}</span>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <template v-else>
       <!-- 四指标卡（10 §4：≥1200 四列 / ≥768 双列 / 单列） -->

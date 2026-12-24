@@ -11,6 +11,7 @@ import { api } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import { useDateRange } from '../composables/useDateRange'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 // ECharts 重 chunk 异步加载（04 §6 首屏预算）
 const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.vue'))
@@ -22,6 +23,7 @@ const { range, presets } = useDateRange('最近7天')
 
 const keyword = ref('')
 const loading = ref(false)
+const authRequired = ref(false)
 const searched = ref(false)
 const trend = ref([]) // [{date, count, sample_titles}]
 const lifecycle = ref(null) // {lifecycle_data, analysis}
@@ -38,24 +40,35 @@ async function load() {
   }
   loading.value = true
   failed.value = false
+  let saw401 = false
+  const onErr = (err) => {
+    if (err?.status === 401) saw401 = true
+    return null
+  }
   try {
     const qs = `topic=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}`
     // 三源独立容错：一挂不拖垮整页
     const [tr, lc, cp, related] = await Promise.all([
-      api.get(`/api/analytics/topic-trend?${qs}&analysis_type=trend`, { silent: true }).catch(() => null),
-      api.get(`/api/analytics/topic-trend?${qs}&analysis_type=lifecycle`, { silent: true }).catch(() => null),
-      api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}`, { silent: true }).catch(() => null),
+      api.get(`/api/analytics/topic-trend?${qs}&analysis_type=trend`, { silent: true }).catch(onErr),
+      api.get(`/api/analytics/topic-trend?${qs}&analysis_type=lifecycle`, { silent: true }).catch(onErr),
+      api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}`, { silent: true }).catch(onErr),
       api.get(`/api/news/search?query=${encodeURIComponent(kw)}&range=${encodeURIComponent(range.value)}&limit=12&include_url=true`, { silent: true }).catch(() => []),
     ])
     if (tr) trend.value = tr || []
     if (lc) lifecycle.value = lc
     if (cp) platformStats.value = cp
     relatedNews.value = related || []
+    authRequired.value = saw401 && !tr && !lc
     searched.value = true
-    if (!tr && !lc) failed.value = true
+    if (!tr && !lc && !authRequired.value) failed.value = true
   } finally {
     loading.value = false
   }
+}
+
+function handleUnlocked() {
+  authRequired.value = false
+  if (keyword.value.trim()) load()
 }
 
 onMounted(() => {
@@ -169,6 +182,8 @@ const sampleTitles = computed(() => {
     </form>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <EmptyState v-else-if="!searched" :text="t('topics.empty')" :hint="t('topics.emptyHint')" />
 

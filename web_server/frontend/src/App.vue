@@ -8,7 +8,7 @@
  */
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { dismissToast, toasts } from './api/client'
+import { authState, dismissToast, getStoredApiKey, toasts } from './api/client'
 import { useI18n } from './composables/useI18n'
 
 const { t, locale, setLocale } = useI18n()
@@ -45,6 +45,7 @@ watch(
 )
 
 const monitorNav = [
+  { to: '/daily', key: 'nav.daily', icon: '◉', publicOk: true },
   { to: '/dashboard', key: 'nav.dashboard', icon: '◧' },
   { to: '/live', key: 'nav.live', icon: '≡' },
   { to: '/topics', key: 'nav.topics', icon: '◈' },
@@ -55,7 +56,11 @@ const monitorNav = [
   { to: '/system', key: 'nav.system', icon: '⚙' },
 ]
 
-const mobileNav = monitorNav.filter((n) => ['/dashboard', '/live', '/search', '/reports'].includes(n.to))
+const mobileNav = monitorNav.filter((n) => ['/daily', '/dashboard', '/live', '/reports'].includes(n.to))
+
+function needsAdminBadge(item) {
+  return authState.readonlyPublic && !item.publicOk && !getStoredApiKey()
+}
 </script>
 
 <template>
@@ -71,7 +76,8 @@ const mobileNav = monitorNav.filter((n) => ['/dashboard', '/live', '/search', '/
       <nav class="nav">
         <RouterLink v-for="n in monitorNav" :key="n.to" :to="n.to" class="nav-item" active-class="active">
           <span class="icon" aria-hidden="true">{{ n.icon }}</span>
-          <span>{{ t(n.key) }}</span>
+          <span class="nav-label">{{ t(n.key) }}</span>
+          <span v-if="needsAdminBadge(n)" class="lock-hint" :title="t('auth.badge')" aria-hidden="true">🔒</span>
         </RouterLink>
       </nav>
 
@@ -212,6 +218,15 @@ a.nav-item.active {
   width: 18px;
   text-align: center;
   flex: none;
+}
+
+.nav-label {
+  flex: 1;
+}
+
+.lock-hint {
+  font-size: 11px;
+  opacity: 0.55;
 }
 
 /* ---- 主列 ---- */

@@ -11,10 +11,12 @@ import NewsItem from '../components/NewsItem.vue'
 import PlatformTabs from '../components/PlatformTabs.vue'
 import RankHistoryDrawer from '../components/RankHistoryDrawer.vue'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 const { t } = useI18n()
 
 const loading = ref(true)
+const authRequired = ref(false)
 const items = ref([])
 const selectedPlatform = ref('')
 const viewMode = ref('grouped') // grouped | flat
@@ -23,8 +25,29 @@ const drawer = ref({ open: false, item: null })
 const today = new Date().toISOString().slice(0, 10)
 
 async function fetchData() {
-  const data = await api.get(`/api/news/date/${today}?limit=300&include_url=true`)
-  items.value = data || []
+  try {
+    const data = await api.get(`/api/news/date/${today}?limit=300&include_url=true`)
+    items.value = data || []
+    authRequired.value = false
+  } catch (err) {
+    if (err?.status === 401) {
+      authRequired.value = true
+      return
+    }
+    throw err
+  }
+}
+
+async function handleUnlocked() {
+  authRequired.value = false
+  loading.value = true
+  try {
+    await fetchData()
+  } catch {
+    /* toast 已弹 */
+  } finally {
+    loading.value = false
+  }
 }
 
 const { stale } = usePolling(fetchData, 60000)
@@ -93,6 +116,8 @@ function openDrawer(item) {
     <PlatformTabs v-model="selectedPlatform" :platforms="platforms" :all-label="t('live.allPlatforms')" />
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <EmptyState
       v-else-if="!items.length"

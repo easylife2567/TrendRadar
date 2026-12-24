@@ -7,19 +7,42 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 const { t } = useI18n()
 
 const loading = ref(true)
+const authRequired = ref(false)
 const reports = ref([]) // [{date, files:[{filename,size_bytes,modified_at}]}]
 const selected = ref('')
 const previewUrl = ref('')
 const previewLoading = ref(false)
 
 async function fetchReports() {
-  reports.value = (await api.get('/api/reports')) || []
-  // latest 别名置顶，默认选中它
-  if (reports.value.length) selected.value = reports.value[0].date
+  try {
+    reports.value = (await api.get('/api/reports')) || []
+    authRequired.value = false
+    // latest 别名置顶，默认选中它
+    if (reports.value.length) selected.value = reports.value[0].date
+  } catch (err) {
+    if (err?.status === 401) {
+      authRequired.value = true
+      return
+    }
+    throw err
+  }
+}
+
+async function handleUnlocked() {
+  authRequired.value = false
+  loading.value = true
+  try {
+    await fetchReports()
+  } catch {
+    /* toast 已弹 */
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(async () => {
@@ -72,6 +95,8 @@ onUnmounted(() => previewUrl.value && URL.revokeObjectURL(previewUrl.value))
     <h1 class="page-title">{{ t('reports.title') }}</h1>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <EmptyState v-else-if="!reports.length" :text="t('reports.empty')" :hint="t('reports.emptyHint')" />
 

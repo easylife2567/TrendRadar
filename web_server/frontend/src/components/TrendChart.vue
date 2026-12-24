@@ -66,6 +66,19 @@ onUnmounted(() => {
   chart?.dispose()
   chart = null
 })
+
+function exportPng(filename = 'trendradar-chart.png') {
+  if (!chart) return false
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg-surface').trim() || '#161a22'
+  const url = chart.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: bg })
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  return true
+}
+
+defineExpose({ exportPng })
 </script>
 
 <template>

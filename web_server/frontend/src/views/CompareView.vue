@@ -8,6 +8,7 @@ import { computed, defineAsyncComponent, ref } from 'vue'
 import { api } from '../api/client'
 import { useI18n } from '../composables/useI18n'
 import EmptyState from '../components/EmptyState.vue'
+import AdminKeyGate from '../components/AdminKeyGate.vue'
 
 // ECharts 重 chunk 异步加载（04 §6 首屏预算）
 const TrendChart = defineAsyncComponent(() => import('../components/TrendChart.vue'))
@@ -34,6 +35,7 @@ const topic = ref('')
 
 const loading = ref(false)
 const searched = ref(false)
+const authRequired = ref(false)
 const overview = ref(null)
 const shift = ref(null)
 const activity = ref(null)
@@ -41,6 +43,11 @@ const byPlatform = ref(null)
 
 async function load() {
   loading.value = true
+  let saw401 = false
+  const onErr = (err) => {
+    if (err?.status === 401) saw401 = true
+    return null
+  }
   try {
     const qs = new URLSearchParams({
       period_a_start: dateAStart.value,
@@ -50,21 +57,27 @@ async function load() {
     }).toString()
     const tq = topic.value.trim() ? `&topic=${encodeURIComponent(topic.value.trim())}` : ''
     const [ov, sh, ac, bp] = await Promise.all([
-      api.get(`/api/analytics/compare-periods?${qs}&compare_type=overview${tq}`, { silent: true }).catch(() => null),
-      api.get(`/api/analytics/compare-periods?${qs}&compare_type=topic_shift${tq}`, { silent: true }).catch(() => null),
-      api.get(`/api/analytics/compare-periods?${qs}&compare_type=platform_activity${tq}`, { silent: true }).catch(() => null),
+      api.get(`/api/analytics/compare-periods?${qs}&compare_type=overview${tq}`, { silent: true }).catch(onErr),
+      api.get(`/api/analytics/compare-periods?${qs}&compare_type=topic_shift${tq}`, { silent: true }).catch(onErr),
+      api.get(`/api/analytics/compare-periods?${qs}&compare_type=platform_activity${tq}`, { silent: true }).catch(onErr),
       topic.value.trim()
-        ? api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(topic.value.trim())}&start=${dateBStart.value}&end=${dateBEnd.value}`, { silent: true }).catch(() => null)
+        ? api.get(`/api/analytics/compare-platforms?topic=${encodeURIComponent(topic.value.trim())}&start=${dateBStart.value}&end=${dateBEnd.value}`, { silent: true }).catch(onErr)
         : Promise.resolve(null),
     ])
     overview.value = ov
     shift.value = sh
     activity.value = ac
     byPlatform.value = bp
+    authRequired.value = saw401 && !ov && !sh && !ac
     searched.value = true
   } finally {
     loading.value = false
   }
+}
+
+function handleUnlocked() {
+  authRequired.value = false
+  load()
 }
 
 function applyWeekPreset() {
@@ -144,6 +157,8 @@ const disappearedKeywords = computed(() => overview.value?.keyword_analysis?.dis
     </form>
 
     <div v-if="loading" class="loading">{{ t('common.loading') }}</div>
+
+    <AdminKeyGate v-else-if="authRequired" @unlocked="handleUnlocked" />
 
     <template v-else-if="searched">
       <!-- 总量电梯 -->
