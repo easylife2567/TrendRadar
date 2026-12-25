@@ -375,16 +375,34 @@ def test_public_daily_isolation_and_strict_read_key(monkeypatch, tmp_path):
 
 
 def test_trust_proxy_client_ip_and_spoofing_protection():
-    """仅当 trust_proxy=True 且直连 peer 为本机回环时信任 CF-Connecting-IP > X-Forwarded-For"""
+    """仅当 trust_proxy=True 且直连 peer 为本机回环时信任 CF-Connecting-IP > X-Real-IP > X-Forwarded-For"""
     loopback_scope = {
         "client": ("127.0.0.1", 54321),
         "headers": [
             (b"cf-connecting-ip", b"198.51.100.7"),
+            (b"x-real-ip", b"198.51.100.8"),
             (b"x-forwarded-for", b"203.0.113.9, 10.0.0.1"),
         ],
     }
     assert _client_ip(loopback_scope, trust_proxy=True) == "198.51.100.7"
     assert _client_ip(loopback_scope, trust_proxy=False) == "127.0.0.1"
+
+    # Caddy 场景：剥离 CF-Connecting-IP，由 Caddy 覆写 X-Real-IP 与 X-Forwarded-For 为真实客户端 IP
+    caddy_scope = {
+        "client": ("127.0.0.1", 54321),
+        "headers": [
+            (b"x-real-ip", b"198.51.100.42"),
+            (b"x-forwarded-for", b"198.51.100.42"),
+        ],
+    }
+    assert _client_ip(caddy_scope, trust_proxy=True) == "198.51.100.42"
+
+    # 仅带 X-Real-IP 时亦兼容识别
+    real_ip_only_scope = {
+        "client": ("::1", 54321),
+        "headers": [(b"x-real-ip", b"198.51.100.99")],
+    }
+    assert _client_ip(real_ip_only_scope, trust_proxy=True) == "198.51.100.99"
 
     ipv6_xff_scope = {
         "client": ("::1", 54321),
@@ -392,11 +410,12 @@ def test_trust_proxy_client_ip_and_spoofing_protection():
     }
     assert _client_ip(ipv6_xff_scope, trust_proxy=True) == "203.0.113.9"
 
-    # 非回环直连：即使 trust_proxy=True 也绝不信任伪造头
+    # 非回环直连：即使 trust_proxy=True 也绝不信任伪造头（包括 X-Real-IP）
     external_scope = {
         "client": ("203.0.113.88", 54321),
         "headers": [
             (b"cf-connecting-ip", b"1.1.1.1"),
+            (b"x-real-ip", b"3.3.3.3"),
             (b"x-forwarded-for", b"2.2.2.2"),
         ],
     }
@@ -404,7 +423,7 @@ def test_trust_proxy_client_ip_and_spoofing_protection():
 
 
 def test_rate_limit_buckets_separated_by_forwarded_ip_only_when_trusted():
-    """验证令牌桶在回环+trust_proxy下按真实访客 IP 隔离，伪造头对非回环来源无效"""
+    """验证令牌桶在回环+trust_proxy下按真实访客 IP 隔离（兼容 Cloudflare 与 Caddy），伪造头对非回环来源无效"""
     import asyncio
 
     async def dummy_app(scope, receive, send):
@@ -413,9 +432,21 @@ def test_rate_limit_buckets_separated_by_forwarded_ip_only_when_trusted():
 
     mw = RateLimitMiddleware(dummy_app, default_per_min=2, trust_proxy=True)
 
-    async def hit(peer: str, cf_ip: str | None) -> int:
+    async def hit(
+        peer: str,
+        cf_ip: str | None = None,
+        *,
+        real_ip: str | None = None,
+        xff: str | None = None,
+    ) -> int:
         statuses = []
-        headers = [(b"cf-connecting-ip", cf_ip.encode())] if cf_ip else []
+        headers = []
+        if cf_ip:
+            headers.append((b"cf-connecting-ip", cf_ip.encode()))
+        if real_ip:
+            headers.append((b"x-real-ip", real_ip.encode()))
+        if xff:
+            headers.append((b"x-forwarded-for", xff.encode()))
         scope = {"type": "http", "path": "/api/daily/latest/overview", "client": (peer, 12345), "headers": headers}
 
         async def send(msg):
@@ -426,16 +457,22 @@ def test_rate_limit_buckets_separated_by_forwarded_ip_only_when_trusted():
         return statuses[0]
 
     async def scenario():
-        # 回环代理下的访客 A 用满 2 次后第 3 次被 429，但访客 B 仍正常 200
+        # 回环 Cloudflare Tunnel 下的访客 A 用满 2 次后第 3 次被 429，但访客 B 仍正常 200
         assert await hit("127.0.0.1", "198.51.100.1") == 200
         assert await hit("127.0.0.1", "198.51.100.1") == 200
         assert await hit("127.0.0.1", "198.51.100.1") == 429
         assert await hit("127.0.0.1", "198.51.100.2") == 200
 
-        # 非回环直连攻击者每次换伪造 CF-Connecting-IP，仍共享同一个 peer 桶，第 3 次被 429
-        assert await hit("192.0.2.50", "10.0.0.1") == 200
-        assert await hit("192.0.2.50", "10.0.0.2") == 200
-        assert await hit("192.0.2.50", "10.0.0.3") == 429
+        # 回环 Caddy 反代下（无 CF-Connecting-IP，仅覆写 X-Forwarded-For / X-Real-IP）按真实客户端 IP 独立分桶
+        assert await hit("127.0.0.1", real_ip="203.0.113.10", xff="203.0.113.10") == 200
+        assert await hit("127.0.0.1", real_ip="203.0.113.10", xff="203.0.113.10") == 200
+        assert await hit("127.0.0.1", real_ip="203.0.113.10", xff="203.0.113.10") == 429
+        assert await hit("127.0.0.1", real_ip="203.0.113.11", xff="203.0.113.11") == 200
+
+        # 非回环直连攻击者每次换伪造 CF-Connecting-IP / X-Real-IP / X-Forwarded-For，仍共享同一个 peer 桶
+        assert await hit("192.0.2.50", "10.0.0.1", real_ip="10.0.0.1", xff="10.0.0.1") == 200
+        assert await hit("192.0.2.50", "10.0.0.2", real_ip="10.0.0.2", xff="10.0.0.2") == 200
+        assert await hit("192.0.2.50", "10.0.0.3", real_ip="10.0.0.3", xff="10.0.0.3") == 429
 
     asyncio.run(scenario())
 
@@ -451,11 +488,19 @@ def test_daily_spa_routes_fallback(monkeypatch, tmp_path):
 
 
 def test_settings_env_public_mode_and_trust_proxy(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRENDRADAR_ENV", "production")
     monkeypatch.setenv("TRENDRADAR_PUBLIC_ACCESS_MODE", "public_daily")
     monkeypatch.setenv("TRENDRADAR_TRUST_PROXY", "true")
     settings = load_web_settings(tmp_path)
+    assert settings.env == "prod"
     assert settings.public_access_mode == "public_daily"
     assert settings.trust_proxy is True
+
+    # production 同样关闭 /docs 与 /redoc
+    prod_app = create_app(settings=WebSettings(project_root=tmp_path, output_root_override=tmp_path / "output", env="production"))
+    with TestClient(prod_app) as prod_client:
+        assert prod_client.get("/docs").status_code == 404
+        assert prod_client.get("/redoc").status_code == 404
 
     monkeypatch.setenv("TRENDRADAR_PUBLIC_ACCESS_MODE", "invalid_mode")
     try:

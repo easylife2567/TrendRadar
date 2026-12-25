@@ -1,5 +1,5 @@
 """
-限流中间件（design/06 §2：应用层令牌桶，与 Cloudflare 边缘限流冗余，防直接打源站）
+限流中间件（design/06 §2：应用层令牌桶，与边缘/反代限流冗余，防直接打源站）
 
 实现为纯 ASGI 中间件（不用 BaseHTTPMiddleware）：不缓冲响应体，兼容 P4 SSE 流式响应。
 
@@ -8,8 +8,10 @@
 - 其余 /api/*       60 req/min
 - 非 /api/* 路径（静态资源、/docs）不限流
 
-客户端标识：仅当服务绑定 127.0.0.1（唯一入口是 Cloudflare Tunnel）时信任
-CF-Connecting-IP 头；显式绑定 0.0.0.0 时回落 socket 对端地址（该头可被伪造）。
+客户端标识：仅当显式开启 TRENDRADAR_TRUST_PROXY 且直连对端为本机回环
+（127.0.0.1 / ::1，如本机 Caddy 反向代理或 Cloudflare Tunnel）时，按
+CF-Connecting-IP > X-Real-IP > X-Forwarded-For 首跳提取真实访客 IP；
+非回环直连来源一律回落 socket 对端地址，防客户端伪造代理头绕过限流。
 
 护栏均为进程内存实现——v1 明确单进程部署（systemd unit 不加 workers）。
 """
@@ -54,23 +56,31 @@ def _client_ip(scope: dict, trust_proxy: bool) -> str:
     提取限流用客户端 IP。
 
     仅当显式开启 trust_proxy 且直连对端是本机回环（127.0.0.1 / ::1）时，
-    按 CF-Connecting-IP > X-Forwarded-For 首跳解析真实访客 IP；
+    按 CF-Connecting-IP > X-Real-IP > X-Forwarded-For 首跳解析真实访客 IP；
     非回环直连来源绝不信任代理头，防伪造绕过限流。
+
+    搭配本机 Caddy 反代时，Caddy 必须剥离客户端伪造的 CF-Connecting-IP，
+    并用 {remote_host} 强制覆写 X-Forwarded-For 与 X-Real-IP。
     """
     client = scope.get("client")
     peer = client[0] if client else "unknown"
     if trust_proxy and peer in _LOOPBACK_PEERS:
         cf_ip = ""
+        real_ip = ""
         xff_ip = ""
         for name, value in scope.get("headers") or []:
             lower = name.lower()
             if lower == b"cf-connecting-ip":
                 cf_ip = value.decode("latin-1", errors="replace").strip()
+            elif lower == b"x-real-ip":
+                real_ip = value.decode("latin-1", errors="replace").strip()
             elif lower == b"x-forwarded-for":
                 raw = value.decode("latin-1", errors="replace")
                 xff_ip = raw.split(",", 1)[0].strip()
         if cf_ip:
             return cf_ip
+        if real_ip:
+            return real_ip
         if xff_ip:
             return xff_ip
     return peer

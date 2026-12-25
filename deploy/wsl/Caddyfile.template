@@ -1,0 +1,32 @@
+# Managed by TrendRadar deploy/wsl/setup-https.sh
+# Security invariants:
+# - Reverse-proxy ONLY loopback TrendRadar Web (@UPSTREAM@); NEVER expose MCP (127.0.0.1:3333)
+# - Strip spoofable CF-Connecting-IP and overwrite X-Forwarded-For / X-Real-IP with {remote_host}
+# - Automatic HTTPS via Let's Encrypt / ZeroSSL (TCP 80 HTTP-01 challenge + 308 redirect to HTTPS 443)
+# - Admin API stays bound strictly to loopback (127.0.0.1:2019) for zero-downtime reload
+
+{
+	admin 127.0.0.1:2019
+@ACME_EMAIL_LINE@}
+
+@DOMAIN@ {
+	encode zstd gzip
+
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "SAMEORIGIN"
+		defer
+	}
+
+	reverse_proxy @UPSTREAM@ {
+		header_up -CF-Connecting-IP
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Real-IP {remote_host}
+	}
+}

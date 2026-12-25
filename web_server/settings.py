@@ -103,10 +103,14 @@ def load_web_settings(project_root: Path | str | None = None, mode: str = "serve
             f"未知 TRENDRADAR_PUBLIC_ACCESS_MODE: {raw_public_mode!r}（须为 {'|'.join(VALID_PUBLIC_ACCESS_MODES)}）"
         )
 
+    raw_env = os.environ.get("TRENDRADAR_ENV", "dev").strip().lower() or "dev"
+    if raw_env == "production":
+        raw_env = "prod"
+
     return WebSettings(
         project_root=root,
         mode=mode,
-        env=os.environ.get("TRENDRADAR_ENV", "dev").strip().lower() or "dev",
+        env=raw_env,
         enabled=_env_bool("TRENDRADAR_WEB_ENABLED", bool(web_cfg.get("enabled", True))),
         host=os.environ.get("TRENDRADAR_WEB_HOST", "").strip() or str(web_cfg.get("host", "127.0.0.1")),
         port=int(os.environ.get("TRENDRADAR_WEB_PORT", "").strip() or web_cfg.get("port", 8080)),

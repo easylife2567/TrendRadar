@@ -59,7 +59,7 @@ def create_app(mode: str = "server", settings: WebSettings | None = None) -> Fas
         raise ValueError(f"未知运行模式: {mode!r}（须为 local|server）")
 
     settings = settings or load_web_settings(mode=mode)
-    is_prod = settings.env == "prod"
+    is_prod = settings.env in ("prod", "production")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
